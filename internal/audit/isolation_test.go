@@ -21,7 +21,7 @@ import (
 )
 
 func TestOverlappingHTTPAudits(t *testing.T) {
-	address := loopback(t)
+	address, openReceiver := boundReceiver(t)
 	scenario := overlapScenario(t, address)
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { scenario(r.Context(), r.Header.Get(AttemptHeader)) }))
 	defer server.Close()
@@ -29,7 +29,7 @@ func TestOverlappingHTTPAudits(t *testing.T) {
 	c.Experiment.Repetitions = 2
 	c.Experiment.Concurrency = 2
 	a.MaxRepetitions, a.MaxConcurrency, a.Receiver = 2, 2, address
-	report := assertAudit(t, c, a, 0)
+	report := assertAudit(t, c, a, 0, openReceiver)
 	checkOverlapReport(t, report)
 	a.MaxConcurrency = 1
 	if _, _, err := Run(context.Background(), c, a); err == nil {
@@ -140,7 +140,7 @@ func TestReceiverAdmissionCutoff(t *testing.T) {
 }
 
 func TestAcknowledgedPartialTelemetryIsIncomplete(t *testing.T) {
-	address := loopback(t)
+	address, openReceiver := boundReceiver(t)
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		deliverStage(t, address, r.Header.Get(AttemptHeader), "started")
 		<-r.Context().Done()
@@ -149,7 +149,7 @@ func TestAcknowledgedPartialTelemetryIsIncomplete(t *testing.T) {
 	defer server.Close()
 	c, a := validConfig(server.URL, "GET")
 	a.Receiver = address
-	report := assertAudit(t, c, a, 2)
+	report := assertAudit(t, c, a, 2, openReceiver)
 	for _, finding := range report.Findings {
 		if finding.Requirement == "stopped" && finding.Classification == evidence.Inconclusive {
 			return
@@ -171,12 +171,12 @@ func realObserver(t *testing.T) Authorization {
 
 func TestUnobservedPostgresCannotPass(t *testing.T) {
 	observer := realObserver(t)
-	address := loopback(t)
+	address, openReceiver := boundReceiver(t)
 	server := httptest.NewServer(cancellationFixture(t, address, ""))
 	defer server.Close()
 	c, a := validConfig(server.URL, "GET")
 	a.Receiver, a.Postgres = address, observer.Postgres
-	report := assertAudit(t, c, a, 2)
+	report := assertAudit(t, c, a, 2, openReceiver)
 	for _, f := range report.Findings {
 		if f.Operation == postgresOperation && f.Requirement == "start" && f.Classification == evidence.Inconclusive {
 			return
@@ -312,7 +312,7 @@ func (f overlappingRPC) Check(ctx context.Context, _ *health.HealthCheckRequest)
 }
 
 func TestOverlappingGRPCAudits(t *testing.T) {
-	address := loopback(t)
+	address, openReceiver := boundReceiver(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -325,16 +325,14 @@ func TestOverlappingGRPCAudits(t *testing.T) {
 	c.Experiment.Repetitions, c.Experiment.Concurrency = 2, 2
 	a.MaxRepetitions, a.MaxConcurrency, a.Receiver = 2, 2, address
 	a.DescriptorFile, a.DescriptorSHA256 = descriptor(t)
-	report := assertAudit(t, c, a, 0)
+	report := assertAudit(t, c, a, 0, openReceiver)
 	checkOverlapReport(t, report)
 }
 
 func TestLateHTTPUploadRejectedWhileAnotherAttemptIsOpen(t *testing.T) {
-	address := loopback(t)
-	r, err := listen(address, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := loopback(t)
+	address := listener.Addr().String()
+	r := serveReceiver(listener, nil)
 	defer r.close()
 	r.register("closed")
 	r.register("live")

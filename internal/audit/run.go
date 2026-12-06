@@ -16,6 +16,8 @@ import (
 
 const auditClient = "audit-client"
 
+var errAuditDeadline = errors.New("configured audit deadline expired")
+
 type clock struct {
 	epoch time.Time
 }
@@ -30,10 +32,10 @@ func (c clock) at() evidence.Time {
 }
 
 func Run(ctx context.Context, config Config, auth Authorization) (evidence.Batch, evidence.Policy, error) {
-	return run(ctx, config, auth, func() clock { return clock{epoch: time.Now()} })
+	return run(ctx, config, auth, func() clock { return clock{epoch: time.Now()} }, listen)
 }
 
-func run(ctx context.Context, config Config, auth Authorization, newAttemptClock func() clock) (evidence.Batch, evidence.Policy, error) {
+func run(ctx context.Context, config Config, auth Authorization, newAttemptClock func() clock, openReceiver receiverListener) (evidence.Batch, evidence.Policy, error) {
 	s, err := config.settings()
 	if err != nil {
 		return evidence.Batch{}, s.policy, err
@@ -45,7 +47,7 @@ func run(ctx context.Context, config Config, auth Authorization, newAttemptClock
 	for _, source := range auth.TrustedSources {
 		s.policy.TrustedSources[source] = true
 	}
-	r, err := listen(auth.Receiver, config.OTLPEvents)
+	r, err := openReceiver(auth.Receiver, config.OTLPEvents)
 	if err != nil {
 		return evidence.Batch{}, s.policy, fmt.Errorf("unable to start authorized telemetry receiver")
 	}
@@ -135,11 +137,13 @@ func (x experiment) execute(ctx context.Context, a *evidence.Attempt) error {
 		cancel()
 		return err
 	}
+	var expectedEnd error
 	if trigger {
 		appendEvent(a, "request", evidence.Initiated, auditClient, x.cancellationTime(request))
 		x.interrupt(cancel)
+		expectedEnd = request.Err()
 	}
-	return x.observe(total, a, tick, returned, trigger)
+	return x.observe(total, a, tick, returned, expectedEnd)
 }
 
 func (x experiment) cancellationTime(ctx context.Context) evidence.Time {
@@ -152,7 +156,7 @@ func (x experiment) cancellationTime(ctx context.Context) evidence.Time {
 
 func requestContext(ctx context.Context, mode string, after time.Duration) (context.Context, context.CancelFunc) {
 	if mode == "deadline" {
-		return context.WithTimeout(ctx, after)
+		return context.WithTimeoutCause(ctx, after, errAuditDeadline)
 	}
 	return context.WithCancel(ctx)
 }
@@ -173,18 +177,28 @@ func (x experiment) waitTrigger(total, request context.Context, a *evidence.Atte
 				return true, nil
 			}
 		case <-request.Done():
-			return errors.Is(request.Err(), context.DeadlineExceeded), nil
+			return auditDeadline(request)
 		case <-timer.C:
 			if x.config.Mode == "deadline" {
 				<-request.Done()
-				return true, nil
+				return auditDeadline(request)
 			}
 			return x.config.Trigger == "duration", nil
 		case err := <-returned:
 			returned <- err
-			return x.config.Mode == "deadline" && errors.Is(err, context.DeadlineExceeded), nil
+			if err == context.DeadlineExceeded {
+				return auditDeadline(request)
+			}
+			return false, err
 		}
 	}
+}
+
+func auditDeadline(request context.Context) (bool, error) {
+	if context.Cause(request) == errAuditDeadline {
+		return true, nil
+	}
+	return false, request.Err()
 }
 
 func ready(attempt *evidence.Attempt) bool {
@@ -197,13 +211,13 @@ func ready(attempt *evidence.Attempt) bool {
 }
 
 func (x experiment) interrupt(cancel context.CancelFunc) {
+	cancel()
 	if x.config.Mode == "disconnect" {
 		x.adapter.disconnect()
 	}
-	cancel()
 }
 
-func (x experiment) observe(ctx context.Context, a *evidence.Attempt, tick *time.Ticker, returned chan error, trigger bool) error {
+func (x experiment) observe(ctx context.Context, a *evidence.Attempt, tick *time.Ticker, returned chan error, expectedEnd error) error {
 	cutoff := time.Now().Add(x.settings.observe)
 	x.receiver.setCutoff(a.ID, cutoff)
 	window := time.NewTimer(time.Until(cutoff))
@@ -217,14 +231,17 @@ func (x experiment) observe(ctx context.Context, a *evidence.Attempt, tick *time
 			x.poll(sampling, a)
 		case err := <-returned:
 			done, returned = true, nil
-			if !trigger && err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			if err != nil && err != expectedEnd {
 				return err
 			}
 			appendEvent(a, "request", evidence.ClientDone, auditClient, x.clock.at())
 		case <-window.C:
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			x.receiver.collect(a, true, x.pg != nil)
 			x.closeScope(a)
-			return finishObservation(a, done, trigger)
+			return finishObservation(a, done, expectedEnd != nil)
 		case <-ctx.Done():
 			return ctx.Err()
 		}

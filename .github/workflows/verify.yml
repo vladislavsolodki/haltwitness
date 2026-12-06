@@ -21,13 +21,23 @@ jobs:
       - run: python3 scripts/verify.py "$RUNNER_TEMP/haltwitness"
         env:
           CONTAINER_ENGINE: docker
+          DOCKER_CONFIG: ${{ runner.temp }}/haltwitness-docker
           PYTHONDONTWRITEBYTECODE: '1'
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
   platforms:
-    name: Native smoke and unit tests
+    name: Native archive verification
     strategy:
+      fail-fast: false
       matrix:
-        runner: [ubuntu-24.04-arm, windows-latest, macos-15]
+        include:
+          - runner: ubuntu-latest
+            platform: linux-amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+          - runner: windows-latest
+            platform: windows-amd64
+          - runner: macos-15
+            platform: darwin-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -36,5 +46,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: go.mod
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
       - run: go test ./...
-      - run: go build ./cmd/haltwitness
+      - run: python scripts/release.py "${{ runner.temp }}/haltwitness-release" "${{ matrix.platform }}"

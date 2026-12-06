@@ -66,6 +66,47 @@ class CoverageTests(unittest.TestCase):
 
 
 class ContainerTests(unittest.TestCase):
+    def test_fixture_rejects_unsafe_network_and_mounts(self):
+        local = {"5432/tcp": [{"HostIp": "127.0.0.1"}]}
+        valid = {"ports": local, "network": "bridge", "mounts": []}
+        for change in (
+            {"ports": {}},
+            {"ports": {"5432/tcp": [{"HostIp": "0.0.0.0"}]}},
+            {"ports": local | {"8080/tcp": []}},
+            {"network": "host"},
+            {"network": "container:other"},
+            {"mounts": [{"type": "bind", "destination": "/var/lib/postgresql"}]},
+            {"mounts": [{"type": "volume", "destination": "/workspace"}]},
+        ):
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                integration.fixture_network(valid | change)
+
+    def test_fixture_rejects_mismatched_runtime_identity_and_credentials(self):
+        details = {"image": "sha256:abc", "privileged": False, "user": "postgres",
+                   "ports": {"5432/tcp": [{"HostIp": "127.0.0.1"}]}, "network": "bridge", "mounts": []}
+        for image, options, names in (
+            ("different", {}, ""),
+            ("abc", {"privileged": True}, ""),
+            ("abc", {"user": "root"}, ""),
+            ("abc", {}, "UNAUTHORIZED_CREDENTIAL"),
+        ):
+            with (
+                self.subTest(image=image, options=options, names=names),
+                patch.object(integration, "inspect", side_effect=[json.dumps(details | options), image, "", names]),
+                self.assertRaises(RuntimeError),
+            ):
+                integration.fixture_evidence("docker", "fixture")
+
+    def test_fixture_rejects_root_capabilities_and_privilege_escalation(self):
+        for uid, bound, nnp in (("0", "0", "1"), ("70", "1", "1"), ("70", "0", "0")):
+            with (
+                self.subTest(uid=uid, bound=bound, nnp=nnp),
+                patch.object(integration, "command") as result,
+                self.assertRaisesRegex(RuntimeError, "privilege controls"),
+            ):
+                result.return_value.stdout = f"Uid:\t{uid}\nCapEff:\t0\nCapBnd:\t{bound}\nNoNewPrivs:\t{nnp}\n"
+                integration.fixture_process("docker", "fixture")
+
     def test_requires_available_runtime(self):
         with patch.dict(integration.os.environ, {}, clear=True), patch.object(integration.shutil, "which", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "Podman or Docker"):

@@ -24,6 +24,8 @@ type receiver struct {
 	boxes  map[string]*inbox
 }
 
+type receiverListener func(string, ingest.EventMappings) (*receiver, error)
+
 func listen(address string, mappings ingest.EventMappings) (*receiver, error) {
 	if address == "" {
 		return nil, nil
@@ -32,13 +34,17 @@ func listen(address string, mappings ingest.EventMappings) (*receiver, error) {
 	if err != nil {
 		return nil, err
 	}
+	return serveReceiver(listener, mappings), nil
+}
+
+func serveReceiver(listener net.Listener, mappings ingest.EventMappings) *receiver {
 	state := &receiver{boxes: map[string]*inbox{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/traces", state.accept(mappings.OTLP))
 	mux.HandleFunc("POST /v1/lifecycle", state.accept(ingest.Lifecycle))
 	state.server = &http.Server{Handler: mux, MaxHeaderBytes: 16 << 10, ReadTimeout: time.Second, WriteTimeout: time.Second, IdleTimeout: time.Second}
 	go func() { _ = state.server.Serve(listener) }()
-	return state, nil
+	return state
 }
 
 func (r *receiver) close() {

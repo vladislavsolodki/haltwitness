@@ -17,9 +17,11 @@ import (
 
 	"github.com/vladislavsolodki/haltwitness/internal/ingest"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -227,10 +229,24 @@ func invokeGRPC(ctx context.Context, conn *grpc.ClientConn, method protoreflect.
 	}
 	response := dynamicpb.NewMessage(method.Output())
 	if err := conn.Invoke(ctx, target.Operation, request, response); err != nil {
-		if cause := ctx.Err(); cause != nil {
-			return cause
-		}
-		return errors.New("unary gRPC call failed")
+		return grpcCallError(ctx, err)
 	}
 	return nil
+}
+
+var errUnaryGRPC = errors.New("unary gRPC call failed")
+
+func grpcCallError(ctx context.Context, err error) error {
+	switch status.Code(err) {
+	case codes.DeadlineExceeded:
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+	case codes.Canceled:
+		if ctx.Err() == context.Canceled {
+			return context.Canceled
+		}
+	}
+	return errUnaryGRPC
 }

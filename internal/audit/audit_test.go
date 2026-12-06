@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -19,9 +20,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/vladislavsolodki/haltwitness/internal/evidence"
+	"github.com/vladislavsolodki/haltwitness/internal/ingest"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/types/descriptorpb"
@@ -35,17 +39,26 @@ func validConfig(url, operation string) (Config, Authorization) {
 		Authorization{Version: 1, URL: url, Operations: []string{operation}, AllowedIPs: []string{"127.0.0.1/32"}, AllowInsecureLoopback: true, MaxRepetitions: 1, MaxObservation: "1s"}
 }
 
-func loopback(t *testing.T) string {
+func loopback(t *testing.T) net.Listener {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
+	t.Cleanup(func() { _ = listener.Close() })
+	return listener
+}
+
+func boundReceiver(t *testing.T) (string, receiverListener) {
+	t.Helper()
+	listener := loopback(t)
+	address := listener.Addr().String()
+	return address, func(authorized string, mappings ingest.EventMappings) (*receiver, error) {
+		if authorized != address {
+			return nil, fmt.Errorf("unexpected telemetry receiver address %q", authorized)
+		}
+		return serveReceiver(listener, mappings), nil
 	}
-	return addr
 }
 
 type stage struct {
@@ -89,11 +102,11 @@ func (s stage) resource() any {
 	return map[string]any{"resourceSpans": []any{resource}}
 }
 
-func assertAudit(t *testing.T, c Config, a Authorization, code int) evidence.Report {
+func assertAudit(t *testing.T, c Config, a Authorization, code int, openReceiver receiverListener) evidence.Report {
 	t.Helper()
 	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stop()
-	b, p, err := run(ctx, c, a, func() clock { return fixtureClock })
+	b, p, err := run(ctx, c, a, func() clock { return fixtureClock }, openReceiver)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +118,7 @@ func assertAudit(t *testing.T, c Config, a Authorization, code int) evidence.Rep
 }
 
 func TestHTTPAudit(t *testing.T) {
-	address := loopback(t)
+	address, openReceiver := boundReceiver(t)
 	const discoverySecret = "test-bearer-canary"
 	t.Setenv("HW_AUDIT_BEARER_TEST", discoverySecret)
 	handler := cancellationFixture(t, address, discoverySecret)
@@ -113,7 +126,7 @@ func TestHTTPAudit(t *testing.T) {
 	defer server.Close()
 	c, a := validConfig(server.URL, "GET")
 	a.Receiver, a.BearerEnv = address, "HW_AUDIT_BEARER_TEST"
-	result := assertAudit(t, c, a, 0)
+	result := assertAudit(t, c, a, 0, openReceiver)
 	data, err := json.Marshal(result)
 	if err != nil || bytes.Contains(data, []byte(discoverySecret)) {
 		t.Fatal("credential leaked", err)
@@ -123,9 +136,13 @@ func TestHTTPAudit(t *testing.T) {
 type grpcFixture struct {
 	health.UnimplementedHealthServer
 	address string
+	early   error
 }
 
 func (f grpcFixture) Check(ctx context.Context, _ *health.HealthCheckRequest) (*health.HealthCheckResponse, error) {
+	if f.early != nil {
+		return nil, f.early
+	}
 	ids := metadata.ValueFromIncomingContext(ctx, strings.ToLower(AttemptHeader))
 	if len(ids) != 1 {
 		return nil, fmt.Errorf("missing attempt")
@@ -155,7 +172,7 @@ func descriptor(t *testing.T) (string, string) {
 }
 
 func TestUnaryGRPCDeadline(t *testing.T) {
-	addr := loopback(t)
+	addr, openReceiver := boundReceiver(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +187,25 @@ func TestUnaryGRPCDeadline(t *testing.T) {
 	c.Experiment.Mode, c.Experiment.After = "deadline", "160ms"
 	c.Target.Body = `{"service":""}`
 	a.MaxRequestBytes = 128
-	assertAudit(t, c, a, 0)
+	assertAudit(t, c, a, 0, openReceiver)
+}
+
+func TestUnaryGRPCEarlyDeadlineIsTransportFailure(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer()
+	health.RegisterHealthServer(server, grpcFixture{early: status.Error(codes.DeadlineExceeded, "early server deadline")})
+	go func() { _ = server.Serve(listener) }()
+	defer server.Stop()
+	c, a := validConfig("grpc://"+listener.Addr().String(), "/grpc.health.v1.Health/Check")
+	a.DescriptorFile, a.DescriptorSHA256 = descriptor(t)
+	c.Experiment.Mode = "deadline"
+	batch, _, err := Run(t.Context(), c, a)
+	if !errors.Is(err, errUnaryGRPC) || len(batch.Attempts) != 0 {
+		t.Fatalf("got %v and %v", err, batch)
+	}
 }
 
 func TestTransportBoundaries(t *testing.T) {
@@ -202,7 +237,7 @@ func TestTransportBoundaries(t *testing.T) {
 					t.Fatal("transport failure was ignored")
 				}
 			} else {
-				assertAudit(t, c, a, tc.code)
+				assertAudit(t, c, a, tc.code, listen)
 			}
 		})
 	}
@@ -316,29 +351,27 @@ func TestPostgresAudit(t *testing.T) {
 		}
 	}()
 	defer func() { close(unblock); <-finished }()
-	assertAudit(t, c, a, 1)
+	assertAudit(t, c, a, 1, listen)
 }
 
 func TestDisconnectAudit(t *testing.T) {
-	address := loopback(t)
+	address, openReceiver := boundReceiver(t)
 	handler := cancellationFixture(t, address, "")
 	server := httptest.NewServer(http.HandlerFunc(handler))
 	defer server.Close()
 	c, a := validConfig(server.URL, "GET")
 	c.Experiment.Mode = "disconnect"
 	a.Receiver = address
-	report := assertAudit(t, c, a, 0)
+	report := assertAudit(t, c, a, 0, openReceiver)
 	if report.Timeline[0].CancellationMode != "disconnect" {
 		t.Fatal(report)
 	}
 }
 
 func TestEnabledReceiverFailures(t *testing.T) {
-	addr := loopback(t)
-	r, err := listen(addr, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := loopback(t)
+	addr := listener.Addr().String()
+	r := serveReceiver(listener, nil)
 	defer r.close()
 	if _, err := listen(addr, nil); err == nil {
 		t.Fatal("duplicate listener")
@@ -436,7 +469,7 @@ func TestSharedTimingLimit(t *testing.T) {
 }
 
 func TestLifecycleOverLoopback(t *testing.T) {
-	address := loopback(t)
+	address, openReceiver := boundReceiver(t)
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get(AttemptHeader)
 		deliverLifecycle(t, address, id, []string{"started"})
@@ -447,7 +480,7 @@ func TestLifecycleOverLoopback(t *testing.T) {
 	defer server.Close()
 	c, a := validConfig(server.URL, "GET")
 	a.Receiver = address
-	assertAudit(t, c, a, 0)
+	assertAudit(t, c, a, 0, openReceiver)
 }
 
 func deliverLifecycle(t *testing.T, addr, id string, kinds []string) {
