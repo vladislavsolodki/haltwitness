@@ -27,6 +27,8 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 )
 
+var fixtureClock = clock{epoch: time.Now()}
+
 func validConfig(url, operation string) (Config, Authorization) {
 	retry := false
 	return Config{Version: 1, Target: Target{URL: url, Operation: operation}, Experiment: Experiment{Mode: "cancel", Trigger: "started", After: "500ms", Observe: "65ms", Repetitions: 1}, Expectations: Expectations{ProhibitRetries: &retry}},
@@ -74,7 +76,7 @@ func textAttr(key, value string) map[string]any {
 }
 
 func (s stage) resource() any {
-	now := time.Now().UnixNano()
+	now := fixtureClock.now()
 	sum := sha256.Sum256([]byte(s.id + strings.Join(s.names, ",")))
 	var events []map[string]string
 	for _, name := range s.names {
@@ -91,7 +93,7 @@ func assertAudit(t *testing.T, c Config, a Authorization, code int) evidence.Rep
 	t.Helper()
 	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stop()
-	b, p, err := Run(ctx, c, a)
+	b, p, err := run(ctx, c, a, func() clock { return fixtureClock })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,7 +454,7 @@ func deliverLifecycle(t *testing.T, addr, id string, kinds []string) {
 	t.Helper()
 	facts := map[string]int64{}
 	for _, k := range kinds {
-		facts[k] = time.Now().UnixNano()
+		facts[k] = fixtureClock.now()
 	}
 	out, _ := json.Marshal(facts)
 	payload := fmt.Sprintf(`{"version":1,"format":"lifecycle","source":"test","clock":"unix","definition":"live","attempts":[{"id":%q,"operations":{"work":{"scope":"required","observed":%s}}}]}`, id, out)

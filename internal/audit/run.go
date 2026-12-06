@@ -30,6 +30,10 @@ func (c clock) at() evidence.Time {
 }
 
 func Run(ctx context.Context, config Config, auth Authorization) (evidence.Batch, evidence.Policy, error) {
+	return run(ctx, config, auth, func() clock { return clock{epoch: time.Now()} })
+}
+
+func run(ctx context.Context, config Config, auth Authorization, newAttemptClock func() clock) (evidence.Batch, evidence.Policy, error) {
 	s, err := config.settings()
 	if err != nil {
 		return evidence.Batch{}, s.policy, err
@@ -53,7 +57,7 @@ func Run(ctx context.Context, config Config, auth Authorization) (evidence.Batch
 	batch := evidence.Batch{Version: 1, Definition: "audit-" + hex.EncodeToString(hash[:16])}
 	for left := config.Experiment.Repetitions; left > 0; {
 		count := min(left, max(1, config.Experiment.Concurrency))
-		entries, err := runWave(ctx, config, auth, s, r, count)
+		entries, err := runWave(ctx, config, auth, s, r, count, newAttemptClock)
 		if err != nil {
 			return batch, s.policy, err
 		}
@@ -63,7 +67,7 @@ func Run(ctx context.Context, config Config, auth Authorization) (evidence.Batch
 	return batch, s.policy, nil
 }
 
-func runWave(ctx context.Context, c Config, a Authorization, s settings, r *receiver, count int) ([]evidence.Attempt, error) {
+func runWave(ctx context.Context, c Config, a Authorization, s settings, r *receiver, count int, newAttemptClock func() clock) ([]evidence.Attempt, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var workers sync.WaitGroup
@@ -71,7 +75,7 @@ func runWave(ctx context.Context, c Config, a Authorization, s settings, r *rece
 	failures := make([]error, count)
 	for i := range result {
 		workers.Go(func() {
-			result[i], failures[i] = runAttempt(ctx, c, a, s, r)
+			result[i], failures[i] = runAttempt(ctx, c, a, s, r, newAttemptClock)
 			if failures[i] != nil {
 				cancel()
 			}
@@ -81,7 +85,7 @@ func runWave(ctx context.Context, c Config, a Authorization, s settings, r *rece
 	return result, errors.Join(failures...)
 }
 
-func runAttempt(ctx context.Context, c Config, a Authorization, s settings, r *receiver) (evidence.Attempt, error) {
+func runAttempt(ctx context.Context, c Config, a Authorization, s settings, r *receiver, newAttemptClock func() clock) (evidence.Attempt, error) {
 	adapter, err := makeAdapter(c, a, s.endpoint)
 	if err != nil {
 		return evidence.Attempt{}, err
@@ -103,7 +107,7 @@ func runAttempt(ctx context.Context, c Config, a Authorization, s settings, r *r
 	}
 	r.register(id)
 	defer r.forget(id)
-	x := experiment{config: c.Experiment, settings: s, adapter: adapter, receiver: r, pg: p, clock: clock{epoch: time.Now()}}
+	x := experiment{config: c.Experiment, settings: s, adapter: adapter, receiver: r, pg: p, clock: newAttemptClock()}
 	err = x.execute(ctx, &attempt)
 	return attempt, err
 }
