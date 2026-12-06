@@ -15,6 +15,7 @@ import (
 const DocumentLimit = 8 << 20
 const maxDepth = 48
 
+// Read reads up to the supplied byte limit and rejects an oversized input.
 func Read(r io.Reader, limit int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
@@ -26,6 +27,7 @@ func Read(r io.Reader, limit int64) ([]byte, error) {
 	return data, nil
 }
 
+// Strict decodes one JSON or YAML document with duplicate-key and exact-field checks.
 func Strict(data []byte, target any) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
@@ -55,6 +57,7 @@ func Strict(data []byte, target any) error {
 	return nil
 }
 
+// ValidateJSON checks JSON structure, depth, and trailing data before typed decoding.
 func ValidateJSON(data []byte) error {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
@@ -67,6 +70,7 @@ func ValidateJSON(data []byte) error {
 	return nil
 }
 
+// scan walks one JSON value with a bounded nesting depth.
 func scan(d *json.Decoder, depth int) error {
 	if depth > maxDepth {
 		return errors.New("input nesting exceeds limit")
@@ -91,6 +95,7 @@ func scan(d *json.Decoder, depth int) error {
 	}
 }
 
+// scanObject checks object keys before descending into their values.
 func scanObject(d *json.Decoder, depth int) error {
 	keys := map[string]bool{}
 	for d.More() {
@@ -108,6 +113,7 @@ func scanObject(d *json.Decoder, depth int) error {
 	return err
 }
 
+// decodeYAML validates YAML and converts it to the common JSON representation.
 func decodeYAML(data []byte) ([]byte, error) {
 	reader := yaml.NewDecoder(bytes.NewReader(data))
 	var root yaml.Node
@@ -128,6 +134,7 @@ func decodeYAML(data []byte) ([]byte, error) {
 	return json.Marshal(value)
 }
 
+// validateYAML bounds nesting and rejects aliases or malformed mapping keys.
 func validateYAML(n *yaml.Node, depth int) error {
 	if depth > maxDepth || n.Kind == yaml.AliasNode || n.Anchor != "" || n.Style&yaml.TaggedStyle != 0 {
 		return errors.New("unsupported YAML nesting, tag, or alias")
@@ -143,6 +150,7 @@ func validateYAML(n *yaml.Node, depth int) error {
 	return nil
 }
 
+// uniqueKeys requires each YAML mapping key to be a unique string.
 func uniqueKeys(nodes []*yaml.Node) bool {
 	keys := map[string]bool{}
 	for i := 0; i < len(nodes); i += 2 {
@@ -155,6 +163,7 @@ func uniqueKeys(nodes []*yaml.Node) bool {
 	return true
 }
 
+// exactFields checks decoded field names against the destination type rather than accepting case-insensitive matches.
 func exactFields(data []byte, target reflect.Type) error {
 	var value any
 	d := json.NewDecoder(bytes.NewReader(data))
@@ -168,6 +177,7 @@ func exactFields(data []byte, target reflect.Type) error {
 	return nil
 }
 
+// validFields dispatches exact-field validation according to the destination type.
 func validFields(value any, target reflect.Type) bool {
 	if target == nil {
 		return false
@@ -188,6 +198,7 @@ func validFields(value any, target reflect.Type) bool {
 	}
 }
 
+// validObject checks an object against the destination's struct fields or map values.
 func validObject(value map[string]any, target reflect.Type) bool {
 	if target.Kind() == reflect.Map {
 		for _, field := range value {
@@ -210,6 +221,7 @@ func validObject(value map[string]any, target reflect.Type) bool {
 	return true
 }
 
+// validArray checks array elements against the destination element type.
 func validArray(value []any, target reflect.Type) bool {
 	if target.Kind() != reflect.Slice && target.Kind() != reflect.Array {
 		return false
@@ -222,6 +234,7 @@ func validArray(value []any, target reflect.Type) bool {
 	return true
 }
 
+// recordFields indexes JSON names from the destination's fields and embedded records.
 func recordFields(t reflect.Type, out map[string]reflect.Type) {
 	for i := 0; i < t.NumField(); i++ {
 		field := t.Field(i)

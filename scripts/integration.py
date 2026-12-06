@@ -23,10 +23,12 @@ ENV_NAMES = '{{range .Config.Env}}{{println (index (split . "=") 0)}}{{end}}'
 
 
 def command(engine, *args, **kwargs):
+    """Run a container engine command and propagate a failed exit status."""
     return subprocess.run([engine, *args], check=True, **kwargs)
 
 
 def wait_ready(engine, name):
+    """Bound the wait for PostgreSQL to accept local connections."""
     until = time.monotonic() + 30
     while time.monotonic() < until:
         result = subprocess.run(
@@ -40,6 +42,7 @@ def wait_ready(engine, name):
 
 
 def observe_role(engine, name, password):
+    """Create a disposable observer role with access to activity statistics."""
     source = f"CREATE ROLE observer LOGIN PASSWORD '{password}'; GRANT pg_read_all_stats TO observer;"
     command(
         engine, "exec", "-i", name, "psql", "-v", "ON_ERROR_STOP=1", "-U",
@@ -48,10 +51,12 @@ def observe_role(engine, name, password):
 
 
 def inspect(engine, kind, name, template):
+    """Retrieve only the explicitly selected fields from the container engine."""
     return command(engine, kind, "inspect", "--format", template, name, capture_output=True, text=True).stdout.strip()
 
 
 def fixture_process(engine, name):
+    """Verify the fixture runs without root, capabilities, or privilege escalation."""
     keys = {"Uid", "CapEff", "CapBnd", "NoNewPrivs"}
     result = command(engine, "exec", name, "cat", "/proc/1/status", capture_output=True, text=True)
     fields = {key: value.strip() for key, _, value in (line.partition(":") for line in result.stdout.splitlines()) if key in keys}
@@ -61,6 +66,7 @@ def fixture_process(engine, name):
 
 
 def fixture_network(details):
+    """Verify the loopback publication, network isolation, and permitted data mounts."""
     ports = details["ports"]
     bindings = ports.get(POSTGRES_PORT) or []
     if set(ports) != {POSTGRES_PORT} or len(bindings) != 1 or bindings[0]["HostIp"] != "127.0.0.1":
@@ -72,6 +78,7 @@ def fixture_network(details):
 
 
 def fixture_evidence(engine, name):
+    """Validate the live fixture and log selected fields without environment values."""
     details = json.loads(inspect(engine, "container", name, INSPECT))
     expected_image = inspect(engine, "image", IMAGE, "{{.Id}}")
     if details["image"].removeprefix("sha256:") != expected_image.removeprefix("sha256:"):
@@ -89,6 +96,7 @@ def fixture_evidence(engine, name):
 
 
 def environment(engine, name, password, observer):
+    """Pass the disposable application and observer credentials to the test process."""
     ports = command(engine, "port", name, POSTGRES_PORT, capture_output=True, text=True)
     address = ports.stdout.splitlines()[0].strip()
     return dict(
@@ -100,6 +108,7 @@ def environment(engine, name, password, observer):
 
 
 def integration(args):
+    """Run Go integration tests against the pinned PostgreSQL fixture and guarantee teardown."""
     engine = os.environ.get("CONTAINER_ENGINE") or shutil.which("podman") or shutil.which("docker")
     if not engine:
         raise RuntimeError("Install Podman or Docker to run the real PostgreSQL integration")

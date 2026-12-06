@@ -25,20 +25,24 @@ DOCUMENTS = (
 
 
 def command(*args, **kwargs):
+    """Capture command output with a bounded wait and check its exit status."""
     return subprocess.check_output(args, timeout=180, **kwargs)
 
 
 def digest(path):
+    """Compute the SHA-256 digest of a file's exact bytes."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def source_fingerprint(root):
+    """Hash the sorted content manifest for the exported source tree."""
     manifest = {path.relative_to(root).as_posix(): digest(path) for path in root.rglob("*") if path.is_file()}
     encoded = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
     return hashlib.sha256(encoded).hexdigest()
 
 
 def notices(root, module):
+    """Collect license, notice, and patent files for an included component."""
     return {
         f"licenses/{module}/{file.name}": file.read_bytes()
         for file in root.iterdir()
@@ -47,6 +51,7 @@ def notices(root, module):
 
 
 def licenses(binary):
+    """Resolve notices for the Go toolchain and modules recorded in the executable."""
     modules = command("go", "list", "-m", "-f", "{{.Path}} {{.Dir}}", "all", text=True)
     directories = {}
     for line in modules.splitlines():
@@ -64,6 +69,7 @@ def licenses(binary):
 
 
 def build(binary, revision, system, arch):
+    """Compile a release executable with the target platform and revision embedded."""
     env = dict(os.environ, GOOS=system, GOARCH=arch, CGO_ENABLED="0", GOFLAGS="-mod=readonly",
                GOWORK="off", GOTOOLCHAIN="local", GOAMD64="v1", GOARM64="v8.0")
     flags = f"-s -w -buildid= -X main.version={VERSION} -X main.revision={revision}"
@@ -71,6 +77,8 @@ def build(binary, revision, system, arch):
 
 
 def package(destination, revision, fingerprint, system, arch):
+    # Normalize archive metadata so independent builds can be matched to the native job by digest.
+    """Create a deterministic archive containing the executable, notices, and examples."""
     label = f"haltwitness-{VERSION}-{system}-{arch}"
     with tempfile.TemporaryDirectory() as work:
         binary = Path(work) / ("haltwitness.exe" if system == "windows" else "haltwitness")
@@ -92,6 +100,7 @@ def package(destination, revision, fingerprint, system, arch):
 
 
 def active_audit(binary, directory):
+    """Verify that the packaged CLI detects observed work continuing after cancellation."""
     worker = runpy.run_path(str(directory / "examples/http_service.py"))["Worker"]
     with ThreadingHTTPServer(("127.0.0.1", 0), worker) as server, socket.socket() as receiver:
         receiver.bind(("127.0.0.1", 0))
@@ -117,6 +126,7 @@ def active_audit(binary, directory):
 
 
 def verify(archive, expected, revision, system, arch):
+    """Check an archive's digest, metadata, offline report, and active audit after extraction."""
     if digest(archive) != expected:
         raise RuntimeError("Release archive checksum mismatch")
     with tempfile.TemporaryDirectory() as work, tarfile.open(archive) as tar:
@@ -140,6 +150,7 @@ def verify(archive, expected, revision, system, arch):
 
 
 def main(destination, platform):
+    """Package and verify a clean committed revision on its native target platform."""
     revision = command("git", "rev-parse", "HEAD", text=True).strip()
     if command("git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=all"):
         raise RuntimeError("Package verification requires a clean committed source tree")

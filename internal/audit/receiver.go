@@ -12,20 +12,24 @@ import (
 
 const maxLiveEvents = 8192
 
+// inbox holds pending evidence and admission limits for one registered attempt.
 type inbox struct {
 	pending []evidence.Attempt
 	count   int
 	cutoff  time.Time
 }
 
+// receiver serves telemetry endpoints and synchronizes evidence admission and collection.
 type receiver struct {
 	server *http.Server
 	mu     sync.Mutex
 	boxes  map[string]*inbox
 }
 
+// receiverListener opens the authorized receiver using the configured event mappings.
 type receiverListener func(string, ingest.EventMappings) (*receiver, error)
 
+// listen binds the configured listener when telemetry reception is enabled.
 func listen(address string, mappings ingest.EventMappings) (*receiver, error) {
 	if address == "" {
 		return nil, nil
@@ -37,6 +41,7 @@ func listen(address string, mappings ingest.EventMappings) (*receiver, error) {
 	return serveReceiver(listener, mappings), nil
 }
 
+// serveReceiver starts bounded telemetry handlers on an already-owned listener.
 func serveReceiver(listener net.Listener, mappings ingest.EventMappings) *receiver {
 	state := &receiver{boxes: map[string]*inbox{}}
 	mux := http.NewServeMux()
@@ -47,10 +52,12 @@ func serveReceiver(listener net.Listener, mappings ingest.EventMappings) *receiv
 	return state
 }
 
+// close shuts down the telemetry listener and its active connections.
 func (r *receiver) close() {
 	_ = r.server.Close()
 }
 
+// register opens a fresh evidence inbox before the corresponding request starts.
 func (r *receiver) register(id string) {
 	if r == nil {
 		return
@@ -60,6 +67,7 @@ func (r *receiver) register(id string) {
 	r.boxes[id] = new(inbox)
 }
 
+// setCutoff sets the deadline for accepting telemetry for one attempt.
 func (r *receiver) setCutoff(id string, cutoff time.Time) {
 	if r == nil {
 		return
@@ -69,6 +77,7 @@ func (r *receiver) setCutoff(id string, cutoff time.Time) {
 	r.boxes[id].cutoff = cutoff
 }
 
+// forget removes attempt state when execution exits, including on failure.
 func (r *receiver) forget(id string) {
 	if r == nil {
 		return
@@ -78,6 +87,7 @@ func (r *receiver) forget(id string) {
 	delete(r.boxes, id)
 }
 
+// collect drains pending evidence and can seal an attempt against further admission.
 func (r *receiver) collect(attempt *evidence.Attempt, seal, protectPostgres bool) {
 	if r == nil {
 		return
@@ -95,6 +105,7 @@ func (r *receiver) collect(attempt *evidence.Attempt, seal, protectPostgres bool
 	}
 }
 
+// accept validates bounded telemetry before passing it to the attempt admission rules.
 func (r *receiver) accept(decode func([]byte) (evidence.Batch, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		data, err := ingest.Read(req.Body, 1<<20)
@@ -116,6 +127,7 @@ func (r *receiver) accept(decode func([]byte) (evidence.Batch, error)) http.Hand
 	}
 }
 
+// submit admits evidence only for open attempts and checks capacity before mutating inboxes.
 func (r *receiver) submit(batch evidence.Batch) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -123,6 +135,7 @@ func (r *receiver) submit(batch evidence.Batch) int {
 	entries := make([]evidence.Attempt, 0, len(batch.Attempts))
 	for _, a := range batch.Attempts {
 		box := r.boxes[a.ID]
+		// An open sibling attempt cannot extend this attempt's acceptance window.
 		if box == nil || !box.cutoff.IsZero() && !now.Before(box.cutoff) {
 			continue
 		}
@@ -142,10 +155,12 @@ func (r *receiver) submit(batch evidence.Batch) int {
 	return http.StatusOK
 }
 
+// evidenceSize counts the operations, events, and windows charged against receiver capacity.
 func evidenceSize(a evidence.Attempt) int {
 	return len(a.Operations) + len(a.Events) + len(a.Windows)
 }
 
+// merge joins telemetry with local evidence while protecting reserved operation identities.
 func merge(attempt *evidence.Attempt, next evidence.Attempt, protectPostgres bool) {
 	byID := make(map[string]evidence.Operation, len(attempt.Operations))
 	for _, op := range attempt.Operations {
@@ -175,6 +190,7 @@ func merge(attempt *evidence.Attempt, next evidence.Attempt, protectPostgres boo
 	}
 }
 
+// reservedOperation identifies operation IDs owned by the audit client or PostgreSQL observer.
 func reservedOperation(protectPostgres bool, id string) bool {
 	return id == "request" || id == postgresOperation && protectPostgres
 }

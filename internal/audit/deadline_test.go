@@ -12,19 +12,23 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// pendingDeadline separates the elapsed deadline from delivery of the context signal.
 type pendingDeadline struct {
 	context.Context
 	done chan struct{}
 }
 
+// Deadline reports a deadline that has already elapsed while delivery of its signal remains pending.
 func (p pendingDeadline) Deadline() (time.Time, bool) {
 	return time.Now().Add(-time.Millisecond), true
 }
 
+// Done exposes the signal channel controlled by the regression test.
 func (p pendingDeadline) Done() <-chan struct{} {
 	return p.done
 }
 
+// Err reports the deadline error only after the test releases the signal.
 func (p pendingDeadline) Err() error {
 	select {
 	case <-p.done:
@@ -34,6 +38,7 @@ func (p pendingDeadline) Err() error {
 	}
 }
 
+// TestGRPCDeadlineOrdering forces the remote deadline status to precede the local context signal.
 func TestGRPCDeadlineOrdering(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := pendingDeadline{Context: t.Context(), done: make(chan struct{})}
@@ -50,6 +55,7 @@ func TestGRPCDeadlineOrdering(t *testing.T) {
 	})
 }
 
+// TestGRPCStatusRequiresMatchingLocalContext distinguishes remote statuses from matching local cancellation and deadline signals.
 func TestGRPCStatusRequiresMatchingLocalContext(t *testing.T) {
 	active, stop := context.WithTimeout(t.Context(), time.Hour)
 	defer stop()
@@ -79,6 +85,7 @@ func TestGRPCStatusRequiresMatchingLocalContext(t *testing.T) {
 	}
 }
 
+// TestAuditDeadlineDoesNotUseParentCancellation checks that parent cancellation and parent deadlines create no audit cancellation event.
 func TestAuditDeadlineDoesNotUseParentCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		deadlineParent, finish := context.WithTimeout(t.Context(), time.Second)
@@ -106,6 +113,7 @@ func TestAuditDeadlineDoesNotUseParentCancellation(t *testing.T) {
 	})
 }
 
+// TestAuditPropagatesUnexpectedErrorAfterDeadline checks that an unrelated transport failure remains visible after a deadline fires.
 func TestAuditPropagatesUnexpectedErrorAfterDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		transport := errors.New("unexpected transport failure")

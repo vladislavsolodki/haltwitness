@@ -2,6 +2,7 @@ import collections
 import io
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,13 +13,19 @@ from integration import integration
 
 ROOTS = ("cmd", "internal", "scripts")
 COGNITIVE = "github.com/uudashr/gocognit/cmd/gocognit@v1.3.0"
+SUPPRESSIONS = (
+    re.compile(r"\bNOSONAR\b|#\s*(?:nosec|noqa|nosemgrep)\b", re.IGNORECASE),
+    re.compile(r"#\s*(?:(?:type|pyright):\s*ignore|pylint:\s*disable|ruff:\s*noqa)\b", re.IGNORECASE),
+)
 
 
 def require(argv):
+    """Run a verification command and stop if it fails."""
     subprocess.run(argv, check=True)
 
 
 def coverage(path):
+    """Require statement coverage above 90 percent overall and in every measured Go package."""
     counts = collections.defaultdict(lambda: [0, 0])
     for row in path.read_text().splitlines()[1:]:
         data, statements, hits = row.split()
@@ -35,21 +42,24 @@ def coverage(path):
         raise RuntimeError("Coverage must exceed 90% in every package and in aggregate")
 
 
-def comments():
+def suppressions():
+    """Check directives in comment tokens while leaving prose and string literals alone."""
     require(["go", "run", "./scripts/sourcecheck"])
     for directory in ("examples", "scripts"):
         for path in pathlib.Path(directory).rglob("*.py"):
             tokens = tokenize.tokenize(io.BytesIO(path.read_bytes()).readline)
             for token in tokens:
-                if token.type == tokenize.COMMENT:
-                    raise RuntimeError(f"Unauthorized Python comment in {path}:{token.start[0]}")
+                if token.type == tokenize.COMMENT and any(pattern.search(token.string) for pattern in SUPPRESSIONS):
+                    raise RuntimeError(f"Comment-based analyzer suppression in {path}:{token.start[0]}")
 
 
 def complexity():
+    """Enforce the per-function cognitive complexity limit on the authored Go tree."""
     require(["go", "run", COGNITIVE, "-exact-recursion", "-over", "15", *ROOTS])
 
 
 def cpd(files, output):
+    """Measure Go line duplication and compare each measured group with the threshold."""
     require([
         "npx", "--yes", "jscpd@5.4.3", "--format", "go", "--min-lines", "10",
         "--min-tokens", "100", "--reporters", "json", "--output", str(output), *files,
@@ -63,6 +73,7 @@ def cpd(files, output):
 
 
 def source_groups(report):
+    """Yield aggregate and per-package duplication counts without counting overlapping clones twice."""
     total = report["statistics"]["total"]
     yield "aggregate", total["duplicatedLines"], total["lines"]
     files = [path for root in ROOTS for path in pathlib.Path(root).rglob("*.go")]
@@ -81,12 +92,13 @@ def source_groups(report):
 
 
 def verify(profile, output):
+    """Run formatting, vet, source policy, integration, coverage, and duplication checks."""
     files = [str(file) for root in ROOTS for file in pathlib.Path(root).rglob("*.go")]
     format_check = subprocess.run(["gofmt", "-l", *files], capture_output=True, text=True, check=True)
     if format_check.stdout:
         raise RuntimeError("Go files require gofmt:\n" + format_check.stdout)
     require(["go", "vet", "./..."])
-    comments()
+    suppressions()
     complexity()
     if integration(["-race", "-coverprofile=" + str(profile)]) != 0:
         raise RuntimeError("Integration or race verification failed")

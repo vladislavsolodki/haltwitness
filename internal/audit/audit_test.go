@@ -33,12 +33,14 @@ import (
 
 var fixtureClock = clock{epoch: time.Now()}
 
+// validConfig provides a bounded audit intent and its matching loopback authorization.
 func validConfig(url, operation string) (Config, Authorization) {
 	retry := false
 	return Config{Version: 1, Target: Target{URL: url, Operation: operation}, Experiment: Experiment{Mode: "cancel", Trigger: "started", After: "500ms", Observe: "65ms", Repetitions: 1}, Expectations: Expectations{ProhibitRetries: &retry}},
 		Authorization{Version: 1, URL: url, Operations: []string{operation}, AllowedIPs: []string{"127.0.0.1/32"}, AllowInsecureLoopback: true, MaxRepetitions: 1, MaxObservation: "1s"}
 }
 
+// loopback reserves an ephemeral listener until the test ends.
 func loopback(t *testing.T) net.Listener {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -49,6 +51,7 @@ func loopback(t *testing.T) net.Listener {
 	return listener
 }
 
+// boundReceiver hands an already-bound listener to the audit without reopening its port.
 func boundReceiver(t *testing.T) (string, receiverListener) {
 	t.Helper()
 	listener := loopback(t)
@@ -61,12 +64,14 @@ func boundReceiver(t *testing.T) (string, receiverListener) {
 	}
 }
 
+// stage describes a group of fixture events for one attempt and receiver.
 type stage struct {
 	id    string
 	names []string
 	url   string
 }
 
+// publish delivers the stage and requires the receiver to acknowledge it.
 func (s stage) publish() error {
 	noSecret := s.resource()
 	data, err := json.Marshal(noSecret)
@@ -84,10 +89,12 @@ func (s stage) publish() error {
 	return nil
 }
 
+// textAttr encodes a string attribute using the OTLP JSON representation.
 func textAttr(key, value string) map[string]any {
 	return map[string]any{"key": key, "value": map[string]string{"stringValue": value}}
 }
 
+// resource builds an OTLP export for the stage using the audit fixture's clock.
 func (s stage) resource() any {
 	now := fixtureClock.now()
 	sum := sha256.Sum256([]byte(s.id + strings.Join(s.names, ",")))
@@ -102,6 +109,7 @@ func (s stage) resource() any {
 	return map[string]any{"resourceSpans": []any{resource}}
 }
 
+// assertAudit runs an authorized audit and checks the resulting verification status.
 func assertAudit(t *testing.T, c Config, a Authorization, code int, openReceiver receiverListener) evidence.Report {
 	t.Helper()
 	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
@@ -117,6 +125,7 @@ func assertAudit(t *testing.T, c Config, a Authorization, code int, openReceiver
 	return result
 }
 
+// TestHTTPAudit checks cancellation evidence and ensures the bearer credential stays out of the report.
 func TestHTTPAudit(t *testing.T) {
 	address, openReceiver := boundReceiver(t)
 	const discoverySecret = "test-bearer-canary"
@@ -133,12 +142,14 @@ func TestHTTPAudit(t *testing.T) {
 	}
 }
 
+// grpcFixture provides a unary health endpoint that can record cancellation or return an early error.
 type grpcFixture struct {
 	health.UnimplementedHealthServer
 	address string
 	early   error
 }
 
+// Check reports start and stop around local server cancellation unless an early status is configured.
 func (f grpcFixture) Check(ctx context.Context, _ *health.HealthCheckRequest) (*health.HealthCheckResponse, error) {
 	if f.early != nil {
 		return nil, f.early
@@ -157,6 +168,7 @@ func (f grpcFixture) Check(ctx context.Context, _ *health.HealthCheckRequest) (*
 	return nil, ctx.Err()
 }
 
+// descriptor writes a real health service descriptor and returns its authorization digest.
 func descriptor(t *testing.T) (string, string) {
 	t.Helper()
 	p := protodesc.ToFileDescriptorProto(health.File_grpc_health_v1_health_proto)
@@ -171,6 +183,7 @@ func descriptor(t *testing.T) (string, string) {
 	return target, fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
+// TestUnaryGRPCDeadline checks a real unary deadline with independent server-side stop evidence.
 func TestUnaryGRPCDeadline(t *testing.T) {
 	addr, openReceiver := boundReceiver(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -190,6 +203,7 @@ func TestUnaryGRPCDeadline(t *testing.T) {
 	assertAudit(t, c, a, 0, openReceiver)
 }
 
+// TestUnaryGRPCEarlyDeadlineIsTransportFailure checks that a server-generated deadline cannot stand in for the configured deadline.
 func TestUnaryGRPCEarlyDeadlineIsTransportFailure(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -208,6 +222,7 @@ func TestUnaryGRPCEarlyDeadlineIsTransportFailure(t *testing.T) {
 	}
 }
 
+// TestTransportBoundaries checks that redirects, oversized responses, and missing start evidence are handled distinctly.
 func TestTransportBoundaries(t *testing.T) {
 	tests := []struct {
 		name string
@@ -243,6 +258,7 @@ func TestTransportBoundaries(t *testing.T) {
 	}
 }
 
+// TestValidation checks that unsafe targets, unauthorized operations, and oversized experiments are rejected.
 func TestValidation(t *testing.T) {
 	cases := []func(*Config, *Authorization){
 		func(c *Config, a *Authorization) { c.Version = 2 },
@@ -275,6 +291,7 @@ func TestValidation(t *testing.T) {
 	}
 }
 
+// TestNetworkGuards checks that the dialer enforces the authorized address and IP ranges.
 func TestNetworkGuards(t *testing.T) {
 	n := network{address: "127.0.0.1:12", allowed: []netip.Prefix{netip.MustParsePrefix("127.0.0.2/32")}, loopbackOnly: true}
 	for _, s := range []string{"127.0.0.2:12", "127.0.0.1:12"} {
@@ -287,6 +304,7 @@ func TestNetworkGuards(t *testing.T) {
 	}
 }
 
+// TestQueryIdentity checks how observer samples distinguish continued work, stopped work, and lost identity.
 func TestQueryIdentity(t *testing.T) {
 	base := query{pid: 42, backend: time.Unix(1, 0), start: time.Unix(2, 0), state: "active"}
 	tests := []struct {
@@ -310,6 +328,7 @@ func TestQueryIdentity(t *testing.T) {
 	}
 }
 
+// TestPostgresAudit checks that the read-only observer detects work continuing after cancellation.
 func TestPostgresAudit(t *testing.T) {
 	dsn, address := os.Getenv("HW_TEST_APP_DSN"), os.Getenv("HW_TEST_PG_ADDRESS")
 	if dsn == "" || address == "" {
@@ -354,6 +373,7 @@ func TestPostgresAudit(t *testing.T) {
 	assertAudit(t, c, a, 1, listen)
 }
 
+// TestDisconnectAudit checks that a controlled disconnect preserves cancellation mode and verifies lifecycle evidence.
 func TestDisconnectAudit(t *testing.T) {
 	address, openReceiver := boundReceiver(t)
 	handler := cancellationFixture(t, address, "")
@@ -368,6 +388,7 @@ func TestDisconnectAudit(t *testing.T) {
 	}
 }
 
+// TestEnabledReceiverFailures checks duplicate listeners, malformed exports, unknown attempts, and receiver capacity.
 func TestEnabledReceiverFailures(t *testing.T) {
 	listener := loopback(t)
 	addr := listener.Addr().String()
@@ -391,6 +412,7 @@ func TestEnabledReceiverFailures(t *testing.T) {
 	}
 }
 
+// expectStatus posts a fixture to the receiver and checks its HTTP admission response.
 func expectStatus(t *testing.T, url, payload string, code int) {
 	t.Helper()
 	response, err := http.Post(url, "application/json", strings.NewReader(payload))
@@ -403,6 +425,7 @@ func expectStatus(t *testing.T, url, payload string, code int) {
 	}
 }
 
+// TestInvalidGRPCDescriptors checks malformed, unauthorized, and streaming descriptor inputs.
 func TestInvalidGRPCDescriptors(t *testing.T) {
 	file, checksum := descriptor(t)
 	for _, auth := range []Authorization{{}, {DescriptorFile: file, DescriptorSHA256: "different"}, {DescriptorFile: file, DescriptorSHA256: checksum}} {
@@ -419,6 +442,7 @@ func TestInvalidGRPCDescriptors(t *testing.T) {
 	}
 }
 
+// TestMissingPostgresAuthorization checks that an observer cannot connect with absent or mismatched authorization.
 func TestMissingPostgresAuthorization(t *testing.T) {
 	cases := []struct {
 		env     string
@@ -440,6 +464,7 @@ func TestMissingPostgresAuthorization(t *testing.T) {
 	}
 }
 
+// cancellationFixture returns an HTTP handler that emits start, cancellation receipt, and stop for each request.
 func cancellationFixture(t *testing.T, address, secret string) http.HandlerFunc {
 	t.Helper()
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -458,6 +483,7 @@ func cancellationFixture(t *testing.T, address, secret string) http.HandlerFunc 
 	}
 }
 
+// TestSharedTimingLimit checks that a shared policy limit supplies defaults and allows explicit overrides.
 func TestSharedTimingLimit(t *testing.T) {
 	p, err := (Expectations{Within: "30ms", ReleaseWithin: "40ms"}).Policy()
 	if err != nil || p.TerminationWithin != 30*time.Millisecond || p.PropagationWithin != 30*time.Millisecond || p.ReleaseWithin != 40*time.Millisecond || p.CleanupWithin != 2*time.Second {
@@ -468,6 +494,7 @@ func TestSharedTimingLimit(t *testing.T) {
 	}
 }
 
+// TestLifecycleOverLoopback checks that a live audit can verify compact lifecycle evidence.
 func TestLifecycleOverLoopback(t *testing.T) {
 	address, openReceiver := boundReceiver(t)
 	handler := func(w http.ResponseWriter, r *http.Request) {
@@ -483,6 +510,7 @@ func TestLifecycleOverLoopback(t *testing.T) {
 	assertAudit(t, c, a, 0, openReceiver)
 }
 
+// deliverLifecycle delivers a compact lifecycle stage for one attempt using the shared fixture clock.
 func deliverLifecycle(t *testing.T, addr, id string, kinds []string) {
 	t.Helper()
 	facts := map[string]int64{}

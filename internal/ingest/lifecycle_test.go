@@ -20,6 +20,7 @@ const lifecycleSample = `{
       "complete":{"retry_started":[1,25]}}
   }}]}`
 
+// TestCompactLifecycleUsesExistingEngine checks that compact evidence feeds the same verification engine as normalized data.
 func TestCompactLifecycleUsesExistingEngine(t *testing.T) {
 	batch, err := Load([]byte(lifecycleSample))
 	if err != nil {
@@ -47,6 +48,7 @@ func TestCompactLifecycleUsesExistingEngine(t *testing.T) {
 	}
 }
 
+// TestLifecycleRejectsMalformedClaims checks syntax, identity, and completeness validation for compact evidence.
 func TestLifecycleRejectsMalformedClaims(t *testing.T) {
 	for _, replacement := range []struct{ old, bad string }{
 		{`"format":"lifecycle"`, `"format":"other"`},
@@ -72,6 +74,7 @@ func TestLifecycleRejectsMalformedClaims(t *testing.T) {
 	}
 }
 
+// TestLifecycleStableIdentityAcrossParts checks that equivalent facts delivered separately receive the same identity.
 func TestLifecycleStableIdentityAcrossParts(t *testing.T) {
 	part := func(facts string) evidence.Attempt {
 		t.Helper()
@@ -88,6 +91,7 @@ func TestLifecycleStableIdentityAcrossParts(t *testing.T) {
 	}
 }
 
+// TestGroupedResourceEvidenceMatchesExplicitFacts checks equivalence between grouped and explicit resource observations.
 func TestGroupedResourceEvidenceMatchesExplicitFacts(t *testing.T) {
 	grouped := resourceOperation(t, `"resources":{"connection/7":{"acquired":1,"active":4,"released":[5,8]}}`)
 	original := resourceOperation(t, `"observed":{"resource_acquired":{"at":1,"resource":"connection/7"},"active":{"at":4,"resource":"connection/7"},"resource_released":{"at":[5,8],"resource":"connection/7"}}`)
@@ -96,6 +100,7 @@ func TestGroupedResourceEvidenceMatchesExplicitFacts(t *testing.T) {
 	}
 }
 
+// TestGroupedResourceEvidenceRetainsMissingRelease checks that an absent release stays absent after normalization.
 func TestGroupedResourceEvidenceRetainsMissingRelease(t *testing.T) {
 	facts := resourceOperation(t, `"resources":{"lease":{"acquired":1,"active":[3,4]}}`)
 	if len(facts) != 2 {
@@ -108,6 +113,7 @@ func TestGroupedResourceEvidenceRetainsMissingRelease(t *testing.T) {
 	}
 }
 
+// TestGroupedResourceRejectsMalformedObservation checks malformed resource identities and timestamps.
 func TestGroupedResourceRejectsMalformedObservation(t *testing.T) {
 	for _, raw := range []string{
 		`{"bad resource":{"active":1}}`,
@@ -123,6 +129,7 @@ func TestGroupedResourceRejectsMalformedObservation(t *testing.T) {
 	}
 }
 
+// resourceOperation indexes normalized observations from a grouped-resource fixture by event ID.
 func resourceOperation(t *testing.T, fields string) map[string]evidence.Event {
 	t.Helper()
 	report, err := Lifecycle(resourcePayload(fields))
@@ -136,6 +143,7 @@ func resourceOperation(t *testing.T, fields string) map[string]evidence.Event {
 	return out
 }
 
+// resourcePayload wraps test resource fields in a compact lifecycle document.
 func resourcePayload(fields string) []byte {
 	return []byte(`{"version":1,"format":"lifecycle","definition":"resource-check","source":"pool","clock":"steady",
 "attempts":[{"id":"attempt","operations":{"work":{` + fields + `}}}]}`)

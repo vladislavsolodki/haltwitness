@@ -11,7 +11,9 @@ import verify
 
 
 class CoverageTests(unittest.TestCase):
+    """Check coverage, duplication, and failure handling in the verification runner."""
     def test_strict_threshold(self):
+        """Require statement coverage to be strictly above 90 percent."""
         with tempfile.TemporaryDirectory() as root:
             data = pathlib.Path(root) / "coverage.out"
             for hit, total, passes in [(91, 100, True), (90, 100, False), (0, 0, False)]:
@@ -28,6 +30,7 @@ class CoverageTests(unittest.TestCase):
                                 verify.coverage(data)
 
     def test_count_duplicate_ranges_across_files(self):
+        """Attribute cloned lines to both affected packages."""
         stats = {"total": {"lines": 2, "duplicatedLines": 1}}
         item = {"start": 2, "end": 2, "name": "sample.go"}
         report = {"statistics": stats, "duplicates": [{"firstFile": item, "secondFile": item}]}
@@ -39,6 +42,7 @@ class CoverageTests(unittest.TestCase):
             self.assertEqual(groups, [("aggregate", 1, 2), (path.parent, 1, 2)])
 
     def test_duplication_threshold(self):
+        """Reject duplication at the one percent boundary."""
         with tempfile.TemporaryDirectory() as root:
             report = {"statistics": {"total": {"lines": 100, "duplicatedLines": 1}}, "duplicates": []}
             path = pathlib.Path(root)
@@ -48,15 +52,17 @@ class CoverageTests(unittest.TestCase):
                     verify.cpd([], path)
 
     def test_format_violations_stop_verification(self):
+        """Stop verification when files require Go formatting."""
         with patch.object(verify.subprocess, "run") as executed:
             executed.return_value.stdout = "main.go\n"
             with self.assertRaisesRegex(RuntimeError, "gofmt"):
                 verify.verify(None, None)
 
     def test_integration_failure_stops_verification(self):
+        """Propagate an integration failure before accepting coverage."""
         with (
             patch.object(verify.subprocess, "run") as executed,
-            patch.object(verify, "comments"),
+            patch.object(verify, "suppressions"),
             patch.object(verify, "complexity"),
             patch.object(verify, "integration", return_value=1),
         ):
@@ -65,8 +71,36 @@ class CoverageTests(unittest.TestCase):
                 verify.verify(pathlib.Path("coverage.out"), pathlib.Path("."))
 
 
+class SuppressionTests(unittest.TestCase):
+    """Check that source documentation is allowed and analyzer directives are rejected."""
+    def test_only_analyzer_directives_are_rejected(self):
+        """Distinguish suppression comments from prose and string literals."""
+        examples = (
+            ("# Verify the caller receives its own attempt ID.\n", False),
+            ('example = "# nosec # noqa NOSONAR"\n', False),
+            ("# nosec B101\n", True),
+            ("call()  # noqa: E501\n", True),
+            ("value = call()  # type: ignore[arg-type]\n", True),
+            ("call()  # explanation NOSONAR\n", True),
+        )
+        with tempfile.TemporaryDirectory() as work, contextlib.chdir(work), patch.object(verify, "require"):
+            directory = pathlib.Path("examples")
+            directory.mkdir()
+            source = directory / "fixture.py"
+            for contents, rejected in examples:
+                with self.subTest(contents=contents):
+                    source.write_text(contents)
+                    if rejected:
+                        with self.assertRaisesRegex(RuntimeError, "analyzer suppression"):
+                            verify.suppressions()
+                    else:
+                        verify.suppressions()
+
+
 class ContainerTests(unittest.TestCase):
+    """Check runtime availability and the PostgreSQL fixture's isolation requirements."""
     def test_fixture_rejects_unsafe_network_and_mounts(self):
+        """Reject unapproved published endpoints, network settings, and mounts."""
         local = {"5432/tcp": [{"HostIp": "127.0.0.1"}]}
         valid = {"ports": local, "network": "bridge", "mounts": []}
         for change in (
@@ -82,6 +116,7 @@ class ContainerTests(unittest.TestCase):
                 integration.fixture_network(valid | change)
 
     def test_fixture_rejects_mismatched_runtime_identity_and_credentials(self):
+        """Reject an unexpected image, user, privilege setting, or credential variable."""
         details = {"image": "sha256:abc", "privileged": False, "user": "postgres",
                    "ports": {"5432/tcp": [{"HostIp": "127.0.0.1"}]}, "network": "bridge", "mounts": []}
         for image, options, names in (
@@ -98,6 +133,7 @@ class ContainerTests(unittest.TestCase):
                 integration.fixture_evidence("docker", "fixture")
 
     def test_fixture_rejects_root_capabilities_and_privilege_escalation(self):
+        """Require process-level evidence that the fixture cannot escalate privileges."""
         for uid, bound, nnp in (("0", "0", "1"), ("70", "1", "1"), ("70", "0", "0")):
             with (
                 self.subTest(uid=uid, bound=bound, nnp=nnp),
@@ -108,11 +144,13 @@ class ContainerTests(unittest.TestCase):
                 integration.fixture_process("docker", "fixture")
 
     def test_requires_available_runtime(self):
+        """Explain why integration verification cannot run without a container engine."""
         with patch.dict(integration.os.environ, {}, clear=True), patch.object(integration.shutil, "which", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "Podman or Docker"):
                 integration.integration([])
 
     def test_readiness_failure_is_bounded(self):
+        """Fail with a diagnostic when the fixture never becomes ready."""
         with (
             patch.object(integration.time, "monotonic", side_effect=[0, 1, 31]),
             patch.object(integration.time, "sleep"),

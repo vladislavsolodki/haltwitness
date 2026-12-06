@@ -19,10 +19,12 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// Load accepts normalized JSON, compact lifecycle JSON, or an OTLP trace export.
 func Load(data []byte) (evidence.Batch, error) {
 	return EventMappings(nil).Load(data)
 }
 
+// Load selects normalized, compact, or OTLP decoding and applies aliases only to OTLP evidence.
 func (m EventMappings) Load(data []byte) (evidence.Batch, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return evidence.Batch{}, errors.New("empty evidence")
@@ -46,10 +48,12 @@ func (m EventMappings) Load(data []byte) (evidence.Batch, error) {
 	return m.OTLP(data)
 }
 
+// OTLP normalizes a JSON or Protobuf trace export using the built-in event names.
 func OTLP(data []byte) (evidence.Batch, error) {
 	return EventMappings(nil).OTLP(data)
 }
 
+// OTLP validates aliases and normalizes a trace export into an evidence batch.
 func (m EventMappings) OTLP(data []byte) (evidence.Batch, error) {
 	if err := m.Validate(); err != nil {
 		return evidence.Batch{}, err
@@ -65,6 +69,7 @@ func (m EventMappings) OTLP(data []byte) (evidence.Batch, error) {
 	return batch, nil
 }
 
+// decodeOTLP decodes trace export requests while accepting the standard JSON trace and span identifiers.
 func decodeOTLP(data []byte) (*collector.ExportTraceServiceRequest, error) {
 	msg := new(collector.ExportTraceServiceRequest)
 	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
@@ -93,6 +98,7 @@ func decodeOTLP(data []byte) (*collector.ExportTraceServiceRequest, error) {
 	return msg, nil
 }
 
+// convertIDs walks JSON trace data and converts hexadecimal OTLP identifiers for Protobuf decoding.
 func convertIDs(value any) {
 	switch item := value.(type) {
 	case []any:
@@ -107,6 +113,7 @@ func convertIDs(value any) {
 	}
 }
 
+// convertID converts a recognized hexadecimal identifier while leaving other values intact.
 func convertID(key string, value any) any {
 	h, ok := value.(string)
 	size := idSize(key)
@@ -120,6 +127,7 @@ func convertID(key string, value any) any {
 	return base64.StdEncoding.EncodeToString(data)
 }
 
+// idSize returns the expected byte length of a trace or span identifier field.
 func idSize(key string) int {
 	switch key {
 	case "traceId", "trace_id":
@@ -131,6 +139,7 @@ func idSize(key string) int {
 	}
 }
 
+// spanRecord carries the correlation fields needed to expand a span into normalized observations.
 type spanRecord struct {
 	span        *trace.Span
 	service     string
@@ -141,10 +150,12 @@ type spanRecord struct {
 	uncertainty int64
 }
 
+// normalize expands a trace export with the built-in lifecycle event names.
 func normalize(msg *collector.ExportTraceServiceRequest) evidence.Batch {
 	return EventMappings(nil).normalize(msg)
 }
 
+// normalize builds the batch from trace records grouped by attempt.
 func (m EventMappings) normalize(msg *collector.ExportTraceServiceRequest) evidence.Batch {
 	records := recordsByAttempt(msg)
 	batch := evidence.Batch{Version: 1, Definition: "otlp-traces"}
@@ -154,6 +165,7 @@ func (m EventMappings) normalize(msg *collector.ExportTraceServiceRequest) evide
 	return batch
 }
 
+// recordsByAttempt groups described spans by their explicit attempt ID or trace fallback.
 func recordsByAttempt(msg *collector.ExportTraceServiceRequest) map[string][]spanRecord {
 	out := map[string][]spanRecord{}
 	for _, resource := range msg.GetResourceSpans() {
@@ -168,6 +180,7 @@ func recordsByAttempt(msg *collector.ExportTraceServiceRequest) map[string][]spa
 	return out
 }
 
+// description resolves correlation attributes, service identity, and timestamp uncertainty for one span.
 func description(span *trace.Span, resource map[string]*common.AnyValue) spanRecord {
 	attr := attributes(span.GetAttributes())
 	service := resource["service.name"].GetStringValue()
@@ -179,6 +192,7 @@ func description(span *trace.Span, resource map[string]*common.AnyValue) spanRec
 		uncertainty: attr["haltwitness.uncertainty_ns"].GetIntValue()}
 }
 
+// attributes indexes OTLP attributes by name.
 func attributes(items []*common.KeyValue) map[string]*common.AnyValue {
 	out := make(map[string]*common.AnyValue, len(items))
 	for _, v := range items {
@@ -187,6 +201,7 @@ func attributes(items []*common.KeyValue) map[string]*common.AnyValue {
 	return out
 }
 
+// prefer uses the supplied metadata when present and falls back otherwise.
 func prefer(first, fallback string) string {
 	if first != "" {
 		return first
@@ -194,12 +209,14 @@ func prefer(first, fallback string) string {
 	return fallback
 }
 
+// attempt correlates operations and parents within one attempt and emits their observations and windows.
 func (m EventMappings) attempt(id string, records []spanRecord) evidence.Attempt {
 	out := evidence.Attempt{ID: id}
 	present := map[string]bool{}
 	spans := map[string]string{}
 	for _, r := range records {
 		present[r.operation] = true
+		// Span IDs are trace-local, so parent lookup uses the trace ID as well.
 		spans[spanIdentity(r.span, r.span.GetSpanId())] = r.operation
 	}
 	known := map[string]evidence.Operation{}
@@ -219,10 +236,12 @@ func (m EventMappings) attempt(id string, records []spanRecord) evidence.Attempt
 	return out
 }
 
+// spanIdentity qualifies a span ID by trace to prevent collisions between traces.
 func spanIdentity(span *trace.Span, id []byte) string {
 	return hex.EncodeToString(span.GetTraceId()) + "/" + hex.EncodeToString(id)
 }
 
+// observations emits trace boundaries and explicit lifecycle events as separate kinds of evidence.
 func (r spanRecord) observations(present map[string]bool, mapping map[string]evidence.Kind) (evidence.Operation, []evidence.Event) {
 	parent := r.parent
 	if !present[parent] {
@@ -230,6 +249,7 @@ func (r spanRecord) observations(present map[string]bool, mapping map[string]evi
 	}
 	attr := attributes(r.span.GetAttributes())
 	op := evidence.Operation{ID: r.operation, Parent: parent, Service: r.service, Scope: evidence.Scope(attr["haltwitness.scope"].GetStringValue())}
+	// Span boundaries record tracing activity. Explicit events supply lifecycle facts.
 	events := []evidence.Event{
 		r.event("start", evidence.SpanStarted, r.span.GetStartTimeUnixNano()),
 		r.event("span-end", evidence.SpanEnded, r.span.GetEndTimeUnixNano()),
@@ -242,6 +262,7 @@ func (r spanRecord) observations(present map[string]bool, mapping map[string]evi
 	return op, events
 }
 
+// explicit maps a recognized span event to a lifecycle fact and retains its resource and budget attributes.
 func (r spanRecord) explicit(index int, item *trace.Span_Event, mapping map[string]evidence.Kind) (evidence.Event, bool) {
 	name, native := strings.CutPrefix(item.GetName(), "haltwitness.")
 	kind := evidence.Kind(name)
@@ -259,6 +280,7 @@ func (r spanRecord) explicit(index int, item *trace.Span_Event, mapping map[stri
 	return e, true
 }
 
+// event builds a normalized event with conservative timestamp bounds or an invalid marker for out-of-range values.
 func (r spanRecord) event(id string, kind evidence.Kind, nanos uint64) evidence.Event {
 	stamp := int64(nanos)
 	uncertainty := r.uncertainty
@@ -269,6 +291,7 @@ func (r spanRecord) event(id string, kind evidence.Kind, nanos uint64) evidence.
 		At: evidence.Time{Clock: r.clock, Earliest: stamp - uncertainty, Latest: stamp + uncertainty}}
 }
 
+// windows decodes explicit completeness claims without deciding whether their sources are trusted.
 func (r spanRecord) windows() []evidence.Window {
 	var windows []evidence.Window
 	for _, item := range r.span.GetEvents() {

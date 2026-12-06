@@ -19,6 +19,7 @@ var errAmbiguousQuery = errors.New("multiple active PostgreSQL queries share the
 
 const sampleInterval = 20 * time.Millisecond
 
+// query identifies a sampled query by backend PID, backend start, and query start time.
 type query struct {
 	pid     int32
 	backend time.Time
@@ -26,6 +27,7 @@ type query struct {
 	state   string
 }
 
+// postgres retains observer state for a single attempt and one correlated query.
 type postgres struct {
 	connection        *pgx.Conn
 	original          *query
@@ -37,6 +39,7 @@ type postgres struct {
 	gap               bool
 }
 
+// openPostgres creates a read-only observer connection constrained to the authorized server and TLS policy.
 func openPostgres(ctx context.Context, a Authorization) (*postgres, error) {
 	if a.Postgres == nil {
 		return nil, nil
@@ -75,12 +78,14 @@ func openPostgres(ctx context.Context, a Authorization) (*postgres, error) {
 	return &postgres{connection: conn}, nil
 }
 
+// close bounds observer shutdown independently of the canceled audit context.
 func (p *postgres) close() {
 	ctx, stop := context.WithTimeout(context.Background(), time.Second)
 	defer stop()
 	_ = p.connection.Close(ctx)
 }
 
+// probe samples PostgreSQL activity and adds only facts supported by query identity and visibility.
 func (p *postgres) probe(ctx context.Context, attempt *evidence.Attempt, clock clock) {
 	if p == nil || p.stopped || p.ambiguous || ctx.Err() != nil {
 		return
@@ -95,6 +100,7 @@ func (p *postgres) probe(ctx context.Context, attempt *evidence.Attempt, clock c
 	if ctx.Err() != nil {
 		return
 	}
+	// Missing activity can indicate observer failure or lost visibility. Preserve the gap.
 	if err != nil || active == nil {
 		p.ambiguous = errors.Is(err, errAmbiguousQuery)
 		if p.started || err != nil {
@@ -115,6 +121,7 @@ func (p *postgres) probe(ctx context.Context, attempt *evidence.Attempt, clock c
 	p.recordActivity(attempt, activity, at)
 }
 
+// recordActivity tracks the last positive activity and bounds a stop between observer samples.
 func (p *postgres) recordActivity(attempt *evidence.Attempt, activity evidence.Kind, at evidence.Time) {
 	if activity == evidence.Stopped {
 		at.Earliest = p.lastActive.Earliest
@@ -126,6 +133,7 @@ func (p *postgres) recordActivity(attempt *evidence.Attempt, activity evidence.K
 	appendEvent(attempt, postgresOperation, activity, postgresOperation, at)
 }
 
+// observeGap records the start of a visibility gap without emitting repeated gap events.
 func (p *postgres) observeGap(attempt *evidence.Attempt, at evidence.Time) {
 	if !p.gap {
 		appendEvent(attempt, postgresOperation, evidence.ObservationGap, postgresOperation, at)
@@ -133,6 +141,7 @@ func (p *postgres) observeGap(attempt *evidence.Attempt, at evidence.Time) {
 	}
 }
 
+// observeStart establishes the original query identity from a positive active sample.
 func (p *postgres) observeStart(attempt *evidence.Attempt, q query, at evidence.Time) {
 	if q.state != "active" {
 		return
@@ -144,6 +153,7 @@ func (p *postgres) observeStart(attempt *evidence.Attempt, q query, at evidence.
 	appendEvent(attempt, postgresOperation, evidence.Active, postgresOperation, at)
 }
 
+// lookup finds a unique active query by attempt marker and follows its backend on subsequent probes.
 func (p *postgres) lookup(ctx context.Context, marker string) (*query, error) {
 	var q query
 	var err error
@@ -167,6 +177,7 @@ func (p *postgres) lookup(ctx context.Context, marker string) (*query, error) {
 			return nil, err
 		}
 	} else {
+		// Match the backend start time as well as the PID because PostgreSQL can reuse PIDs.
 		err = p.connection.QueryRow(ctx,
 			"select pid,backend_start,query_start,state from pg_stat_activity where pid = $1 and backend_start = $2",
 			p.original.pid, p.original.backend).Scan(&q.pid, &q.backend, &q.start, &q.state)
@@ -177,6 +188,7 @@ func (p *postgres) lookup(ctx context.Context, marker string) (*query, error) {
 	return &q, err
 }
 
+// classifyQuery interprets a sample only when it belongs to the original backend and is sufficiently recent.
 func classifyQuery(original, observed query) evidence.Kind {
 	if original.pid != observed.pid || !original.backend.Equal(observed.backend) || observed.start.Before(original.start) {
 		return ""
@@ -188,6 +200,7 @@ func classifyQuery(original, observed query) evidence.Kind {
 		}
 		return evidence.Stopped
 	case "idle", "idle in transaction", "idle in transaction (aborted)":
+		// An idle backend proves query stop, but cannot establish application pool release.
 		return evidence.Stopped
 	default:
 		return ""

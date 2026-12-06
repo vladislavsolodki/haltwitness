@@ -8,8 +8,10 @@ import (
 	"github.com/vladislavsolodki/haltwitness/internal/evidence"
 )
 
+// EventMappings translates event names within each service without changing observation times or sources.
 type EventMappings map[string]map[string]evidence.Kind
 
+// Validate rejects event mappings that could reinterpret structure or establish unsupported facts.
 func (m EventMappings) Validate() error {
 	if len(m) > 32 {
 		return fmt.Errorf("at most 32 OpenTelemetry services may have event mappings")
@@ -27,6 +29,7 @@ func (m EventMappings) Validate() error {
 	return nil
 }
 
+// validMapping checks that an event alias maps to an allowed lifecycle kind.
 func validMapping(name string, kind evidence.Kind) bool {
 	if strings.TrimSpace(name) != name || name == "" || len(name) > 128 || strings.HasPrefix(name, "haltwitness.") || strings.ContainsFunc(name, unicode.IsControl) {
 		return false

@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
+// TestOverlappingHTTPAudits checks cancellation isolation and concurrency limits for simultaneous HTTP attempts.
 func TestOverlappingHTTPAudits(t *testing.T) {
 	address, openReceiver := boundReceiver(t)
 	scenario := overlapScenario(t, address)
@@ -41,6 +42,7 @@ func TestOverlappingHTTPAudits(t *testing.T) {
 	}
 }
 
+// checkOverlapReport requires two distinct attempts with exactly one application start and stop each.
 func checkOverlapReport(t *testing.T, report evidence.Report) {
 	t.Helper()
 	if len(report.Timeline) != 2 || report.Timeline[0].ID == report.Timeline[1].ID {
@@ -65,6 +67,7 @@ func checkOverlapReport(t *testing.T, report evidence.Report) {
 	}
 }
 
+// overlapScenario orders two active handlers so the second can check its context after the first is canceled.
 func overlapScenario(t *testing.T, address string) func(context.Context, string) {
 	t.Helper()
 	pairReady := make(chan struct{})
@@ -92,6 +95,7 @@ func overlapScenario(t *testing.T, address string) func(context.Context, string)
 	}
 }
 
+// waitSignal bounds a fixture synchronization wait and records a test failure on timeout.
 func waitSignal(t *testing.T, signal <-chan struct{}) bool {
 	t.Helper()
 	select {
@@ -103,6 +107,7 @@ func waitSignal(t *testing.T, signal <-chan struct{}) bool {
 	}
 }
 
+// deliverStage sends a stage and records telemetry delivery errors against the test.
 func deliverStage(t *testing.T, address, id string, kinds ...string) {
 	t.Helper()
 	if err := (stage{id: id, names: kinds, url: address}).publish(); err != nil {
@@ -110,6 +115,7 @@ func deliverStage(t *testing.T, address, id string, kinds ...string) {
 	}
 }
 
+// TestReceiverAdmissionCutoff checks that an attempt's cutoff prevents further admission without affecting a sibling.
 func TestReceiverAdmissionCutoff(t *testing.T) {
 	r := &receiver{boxes: map[string]*inbox{}}
 	r.register("first")
@@ -139,6 +145,7 @@ func TestReceiverAdmissionCutoff(t *testing.T) {
 	}
 }
 
+// TestAcknowledgedPartialTelemetryIsIncomplete checks that acknowledgement alone does not establish a downstream stop.
 func TestAcknowledgedPartialTelemetryIsIncomplete(t *testing.T) {
 	address, openReceiver := boundReceiver(t)
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -158,6 +165,7 @@ func TestAcknowledgedPartialTelemetryIsIncomplete(t *testing.T) {
 	t.Fatal(report)
 }
 
+// realObserver loads the isolated PostgreSQL fixture authorization when integration credentials are available.
 func realObserver(t *testing.T) Authorization {
 	t.Helper()
 	address := os.Getenv("HW_TEST_PG_ADDRESS")
@@ -169,6 +177,7 @@ func realObserver(t *testing.T) Authorization {
 	}}
 }
 
+// TestUnobservedPostgresCannotPass requires positive query observation when an audit includes a PostgreSQL observer.
 func TestUnobservedPostgresCannotPass(t *testing.T) {
 	observer := realObserver(t)
 	address, openReceiver := boundReceiver(t)
@@ -185,6 +194,7 @@ func TestUnobservedPostgresCannotPass(t *testing.T) {
 	t.Fatal(report)
 }
 
+// TestPostgresObserverFailureWithActiveQuery checks that losing an observer does not prove that already observed work stopped.
 func TestPostgresObserverFailureWithActiveQuery(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stop()
@@ -207,6 +217,7 @@ func TestPostgresObserverFailureWithActiveQuery(t *testing.T) {
 	}
 }
 
+// TestPostgresAmbiguousMarkerStaysInconclusive checks that a shared marker on multiple queries produces ambiguous evidence.
 func TestPostgresAmbiguousMarkerStaysInconclusive(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stop()
@@ -236,6 +247,7 @@ func TestPostgresAmbiguousMarkerStaysInconclusive(t *testing.T) {
 	}
 }
 
+// connectObserver opens the authorized test observer and registers its cleanup.
 func connectObserver(t *testing.T, ctx context.Context, a Authorization) *postgres {
 	t.Helper()
 	p, err := openPostgres(ctx, a)
@@ -246,12 +258,14 @@ func connectObserver(t *testing.T, ctx context.Context, a Authorization) *postgr
 	return p
 }
 
+// workingQuery holds the connection and synchronization state for a query running in the fixture.
 type workingQuery struct {
 	conn  *pgx.Conn
 	done  chan error
 	ended bool
 }
 
+// startQuery starts work on a connection bearing the supplied attempt marker.
 func startQuery(t *testing.T, ctx context.Context, name string) *workingQuery {
 	t.Helper()
 	conn, err := pgx.Connect(ctx, os.Getenv("HW_TEST_APP_DSN"))
@@ -266,6 +280,7 @@ func startQuery(t *testing.T, ctx context.Context, name string) *workingQuery {
 	return q
 }
 
+// stop sends PostgreSQL cancellation and waits for the fixture query call to return.
 func (q *workingQuery) stop(t *testing.T, ctx context.Context) {
 	t.Helper()
 	if q.ended {
@@ -278,12 +293,14 @@ func (q *workingQuery) stop(t *testing.T, ctx context.Context) {
 	q.ended = true
 }
 
+// close stops the fixture query and releases its connection.
 func (q *workingQuery) close(t *testing.T, ctx context.Context) {
 	t.Helper()
 	q.stop(t, ctx)
 	_ = q.conn.Close(ctx)
 }
 
+// probeUntil samples until the test condition is satisfied or reports a bounded failure.
 func probeUntil(t *testing.T, ctx context.Context, p *postgres, a *evidence.Attempt, condition func() bool) {
 	t.Helper()
 	epoch := clock{epoch: time.Now()}
@@ -297,11 +314,13 @@ func probeUntil(t *testing.T, ctx context.Context, p *postgres, a *evidence.Atte
 	t.Fatalf("test query did not reach requested state: %v", a.Events)
 }
 
+// overlappingRPC wraps the shared concurrency scenario in a unary gRPC health service.
 type overlappingRPC struct {
 	health.UnimplementedHealthServer
 	run func(context.Context, string)
 }
 
+// Check runs the overlap scenario for the attempt identified in RPC metadata.
 func (f overlappingRPC) Check(ctx context.Context, _ *health.HealthCheckRequest) (*health.HealthCheckResponse, error) {
 	ids := metadata.ValueFromIncomingContext(ctx, strings.ToLower(AttemptHeader))
 	if len(ids) != 1 {
@@ -311,6 +330,7 @@ func (f overlappingRPC) Check(ctx context.Context, _ *health.HealthCheckRequest)
 	return nil, ctx.Err()
 }
 
+// TestOverlappingGRPCAudits checks that cancellation of one unary attempt leaves the sibling attempt active.
 func TestOverlappingGRPCAudits(t *testing.T) {
 	address, openReceiver := boundReceiver(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -329,6 +349,7 @@ func TestOverlappingGRPCAudits(t *testing.T) {
 	checkOverlapReport(t, report)
 }
 
+// TestLateHTTPUploadRejectedWhileAnotherAttemptIsOpen checks that the receiver rejects a closed attempt even if another remains open.
 func TestLateHTTPUploadRejectedWhileAnotherAttemptIsOpen(t *testing.T) {
 	listener := loopback(t)
 	address := listener.Addr().String()
@@ -353,6 +374,7 @@ func TestLateHTTPUploadRejectedWhileAnotherAttemptIsOpen(t *testing.T) {
 	}
 }
 
+// TestReusedPostgresConnectionStartsAnotherQueryIdentity checks that a later query on the same connection is distinct from the original work.
 func TestReusedPostgresConnectionStartsAnotherQueryIdentity(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stop()

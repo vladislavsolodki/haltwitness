@@ -9,6 +9,7 @@ import (
 	"github.com/vladislavsolodki/haltwitness/internal/evidence"
 )
 
+// sampleReport creates a representative report for rendering and comparison tests.
 func sampleReport() evidence.Report {
 	return evidence.Report{Version: 1, Definition: "fixture", Attempts: 4, Policy: evidence.DefaultPolicy().Description(), Findings: []evidence.Finding{
 		{Attempt: "a", Classification: evidence.Verified, Requirement: "stopped", Uncertainty: &evidence.Bounds{Lower: 2, Upper: 3}},
@@ -20,6 +21,7 @@ func sampleReport() evidence.Report {
 	}}
 }
 
+// TestFormats checks report content across supported output formats.
 func TestFormats(t *testing.T) {
 	markers := map[string]string{
 		"text":     "HaltWitness",
@@ -47,6 +49,7 @@ func TestFormats(t *testing.T) {
 	}
 }
 
+// TestCompare checks comparison results and rejection of incompatible reports.
 func TestCompare(t *testing.T) {
 	base := sampleReport()
 	candidate := sampleReport()
@@ -68,10 +71,13 @@ func TestCompare(t *testing.T) {
 	}
 }
 
+// stopWriter simulates a report destination that always fails to write.
 type stopWriter struct{}
 
+// Write returns the fixture's forced write error without accepting bytes.
 func (stopWriter) Write([]byte) (int, error) { return 0, errors.New("output failure") }
 
+// TestWriterErrors checks that report writers propagate destination failures.
 func TestWriterErrors(t *testing.T) {
 	for _, kind := range []string{"json", "junit", "html", "text"} {
 		if Write(stopWriter{}, kind, sampleReport()) == nil {
@@ -80,6 +86,7 @@ func TestWriterErrors(t *testing.T) {
 	}
 }
 
+// TestUnsafeTerminalCharacters checks that control characters cannot escape into terminal output.
 func TestUnsafeTerminalCharacters(t *testing.T) {
 	r := sampleReport()
 	r.Findings[0].Observed = "\x1b[31m<script>\r"
@@ -89,6 +96,7 @@ func TestUnsafeTerminalCharacters(t *testing.T) {
 	}
 }
 
+// TestCancellationBoundaryInOfflineReports checks that rendered reports retain the boundary connecting caller cancellation and downstream work.
 func TestCancellationBoundaryInOfflineReports(t *testing.T) {
 	r := sampleReport()
 	r.Findings[0].FromService, r.Findings[0].FromOperation = "gateway", "request"

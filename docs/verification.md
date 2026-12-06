@@ -1,6 +1,6 @@
 # Verify HaltWitness
 
-Use Go 1.27.4, Python 3, Node.js for the duplication analyzer, and Podman or Docker for integration tests. Run `go test ./...` for a fast suite. Run `python3 scripts/verify.py` for formatting, vet, source comments, complexity, coverage, duplication, integration tests, and race detection. Pass an external evidence directory as the sole argument to retain the reports. The full suite starts a disposable digest-pinned PostgreSQL fixture and stops it when finished.
+Use Go 1.27.4, Python 3, Node.js for the duplication analyzer, and Podman or Docker for integration tests. Run `go test ./...` for a fast suite. Run `python3 scripts/verify.py` for formatting, vet, source suppression checks, complexity, coverage, duplication, integration tests, and race detection. Pass an external evidence directory as the sole argument to retain the reports. The full suite starts a disposable digest-pinned PostgreSQL fixture and stops it when finished.
 
 Generate Go and Python coverage from the same source before running SonarQube. Install Coverage.py 7.18.0 in a verification environment and set `EVIDENCE` to an external output directory.
 

@@ -6,14 +6,17 @@ import (
 	"time"
 )
 
+// moment creates an exact timestamp in the engine fixture's clock domain.
 func moment(ns int64) Time {
 	return Time{Clock: "c", Earliest: ns, Latest: ns}
 }
 
+// item builds one event with the default fixture source.
 func item(id, op string, kind Kind, ns int64) Event {
 	return Event{ID: id, Operation: op, Kind: kind, At: moment(ns), Source: "fixture"}
 }
 
+// testBatch places events in an attempt with a caller and a child operation.
 func testBatch(events ...Event) Batch {
 	list := []Event{item("root-start", "root", Started, 1), item("start", "work", Started, 2), item("cancel", "root", Initiated, 100)}
 	return Batch{Version: 1, Definition: "test", Attempts: []Attempt{{
@@ -22,6 +25,7 @@ func testBatch(events ...Event) Batch {
 	}}}
 }
 
+// testPolicy sets short fixture limits and configures a trusted source.
 func testPolicy() Policy {
 	p := DefaultPolicy()
 	p.TerminationWithin = 10
@@ -32,6 +36,7 @@ func testPolicy() Policy {
 	return p
 }
 
+// req finds the requested requirement in the evaluated report.
 func req(t *testing.T, b Batch, p Policy, name string) Finding {
 	t.Helper()
 	report, err := Analyze(b, p)
@@ -47,6 +52,7 @@ func req(t *testing.T, b Batch, p Policy, name string) Finding {
 	return Finding{}
 }
 
+// TestTermination exercises verified, late, ambiguous, and missing termination evidence.
 func TestTermination(t *testing.T) {
 	future := item("future", "work", Active, 111)
 	closeSpan := item("close", "work", SpanEnded, 120)
@@ -86,6 +92,7 @@ func TestTermination(t *testing.T) {
 	}
 }
 
+// TestCompleteness checks that absence requires a trusted window covering the correct interval and kind.
 func TestCompleteness(t *testing.T) {
 	coverage := Window{Source: "fixture", Operation: "work", Kind: Retried, Opening: moment(99), Closing: moment(110), Continuous: true, Unfiltered: true, Closed: true}
 	b := testBatch(item("pre", "work", Retried, 80))
@@ -116,6 +123,7 @@ func TestCompleteness(t *testing.T) {
 	}
 }
 
+// TestLateRetries checks retry ordering and the window needed to verify that no retry occurred.
 func TestLateRetries(t *testing.T) {
 	first := item("retry1", "work", Retried, 101)
 	second := item("retry2", "work", Retried, 102)
@@ -130,6 +138,7 @@ func TestLateRetries(t *testing.T) {
 	}
 }
 
+// TestPoliciesAndScope checks bounded cleanup and the cancellation boundaries of detached and excluded work.
 func TestPoliciesAndScope(t *testing.T) {
 	b := testBatch(item("received", "work", Received, 110), item("stop", "work", Stopped, 110))
 	p := testPolicy()
@@ -156,6 +165,7 @@ func TestPoliciesAndScope(t *testing.T) {
 	}
 }
 
+// TestDeadlineAndResources checks forwarded budgets and resource release as independent requirements.
 func TestDeadlineAndResources(t *testing.T) {
 	deadline := item("deadline", "work", Deadline, 5)
 	deadline.ExpectedBudgetNS, deadline.ForwardedBudgetNS = 500, 510
@@ -181,6 +191,7 @@ func TestDeadlineAndResources(t *testing.T) {
 	}
 }
 
+// TestIncompleteBeforeStart checks that missing pre-cancellation start evidence blocks verification.
 func TestIncompleteBeforeStart(t *testing.T) {
 	b := testBatch(item("stop", "work", Stopped, 110))
 	a := &b.Attempts[0]
@@ -194,6 +205,7 @@ func TestIncompleteBeforeStart(t *testing.T) {
 	}
 }
 
+// TestInvalidEvidence checks malformed timing, operations, and event identities before evaluation.
 func TestInvalidEvidence(t *testing.T) {
 	variants := []func(*Batch){
 		func(b *Batch) { b.Version = 0 },
@@ -220,6 +232,7 @@ func TestInvalidEvidence(t *testing.T) {
 	}
 }
 
+// TestExhaustiveIntervals compares interval verdicts against a small exhaustive timing model.
 func TestExhaustiveIntervals(t *testing.T) {
 	for start := int64(0); start < 5; start++ {
 		for end := start; end < 5; end++ {
@@ -228,6 +241,7 @@ func TestExhaustiveIntervals(t *testing.T) {
 	}
 }
 
+// oracle enumerates precise timestamps for a bounded fixture to check interval verdicts.
 func oracle(t *testing.T, start, end int64) {
 	t.Helper()
 	base := item("origin", "root", Initiated, start)
@@ -245,6 +259,7 @@ func oracle(t *testing.T, start, end int64) {
 	}
 }
 
+// checkAllPairs compares the earliest and latest possible event differences with the engine's classification.
 func checkAllPairs(t *testing.T, a, b Event, max time.Duration) {
 	t.Helper()
 	result := measure(a, b, max)
@@ -261,6 +276,7 @@ func checkAllPairs(t *testing.T, a, b Event, max time.Duration) {
 	}
 }
 
+// TestObservedResourceRetention checks that post-deadline ownership confirms a release violation.
 func TestObservedResourceRetention(t *testing.T) {
 	acquire := item("acquired", "work", Acquired, 40)
 	acquire.Resource = "lease"
@@ -276,6 +292,7 @@ func TestObservedResourceRetention(t *testing.T) {
 	}
 }
 
+// TestSampledStopBounds checks how sampled stop uncertainty affects termination verification.
 func TestSampledStopBounds(t *testing.T) {
 	stop := item("idle", "work", Stopped, 95)
 	stop.At.Latest = 108
@@ -284,6 +301,7 @@ func TestSampledStopBounds(t *testing.T) {
 	}
 }
 
+// TestResourceActivityDoesNotExtendOperation checks that activity on a resource is not attributed to the stopped operation.
 func TestResourceActivityDoesNotExtendOperation(t *testing.T) {
 	stop := item("stop", "work", Stopped, 106)
 	lease := item("held", "work", Active, 113)
@@ -296,6 +314,7 @@ func TestResourceActivityDoesNotExtendOperation(t *testing.T) {
 	}
 }
 
+// TestRightCensoredActivity checks that continued work at cutoff is marked right-censored.
 func TestRightCensoredActivity(t *testing.T) {
 	active := item("active", "work", Active, 111)
 	ended := item("end", "work", ObservationEnded, 111)
@@ -305,6 +324,7 @@ func TestRightCensoredActivity(t *testing.T) {
 	}
 }
 
+// TestGapDoesNotProveTermination checks that observer visibility loss leaves termination inconclusive.
 func TestGapDoesNotProveTermination(t *testing.T) {
 	b := testBatch(item("gap", "work", ObservationGap, 120))
 	f := req(t, b, testPolicy(), "stopped")
@@ -313,6 +333,7 @@ func TestGapDoesNotProveTermination(t *testing.T) {
 	}
 }
 
+// TestLateActivityWithUncertainLaterStop checks that positive late activity can still confirm a violation when stop time is uncertain.
 func TestLateActivityWithUncertainLaterStop(t *testing.T) {
 	stop := item("stop", "work", Stopped, 105)
 	stop.At.Latest = 120
@@ -322,6 +343,7 @@ func TestLateActivityWithUncertainLaterStop(t *testing.T) {
 	}
 }
 
+// TestHeldAfterSupposedRelease checks that later resource activity contradicts a release.
 func TestHeldAfterSupposedRelease(t *testing.T) {
 	acquire := item("acquired", "work", Acquired, 40)
 	release := item("release", "work", Released, 104)
@@ -332,6 +354,7 @@ func TestHeldAfterSupposedRelease(t *testing.T) {
 	}
 }
 
+// TestStopAndReleaseRemainSeparate checks that operation termination does not verify resource release.
 func TestStopAndReleaseRemainSeparate(t *testing.T) {
 	acquire := item("acquired", "work", Acquired, 40)
 	acquire.Resource = "lease"

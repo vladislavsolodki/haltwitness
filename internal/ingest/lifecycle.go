@@ -11,6 +11,7 @@ import (
 	"github.com/vladislavsolodki/haltwitness/internal/evidence"
 )
 
+// lifecycleLog holds shared clock and source information for compact attempt records.
 type lifecycleLog struct {
 	Format     string             `json:"format"`
 	Version    int                `json:"version"`
@@ -20,11 +21,13 @@ type lifecycleLog struct {
 	Attempts   []lifecycleAttempt `json:"attempts"`
 }
 
+// lifecycleAttempt groups compact operation records under one attempt identity.
 type lifecycleAttempt struct {
 	ID         string                        `json:"id"`
 	Operations map[string]lifecycleOperation `json:"operations"`
 }
 
+// lifecycleOperation describes a compact operation and its lifecycle, resource, and completeness facts.
 type lifecycleOperation struct {
 	Parent      string                            `json:"parent,omitempty"`
 	Service     string                            `json:"service,omitempty"`
@@ -35,12 +38,14 @@ type lifecycleOperation struct {
 	Resources   map[string]resourceLifecycle      `json:"resources,omitempty"`
 }
 
+// resourceLifecycle holds optional acquisition, activity, and release observations for one resource.
 type resourceLifecycle struct {
 	Acquired json.RawMessage `json:"acquired,omitempty"`
 	Active   json.RawMessage `json:"active,omitempty"`
 	Released json.RawMessage `json:"released,omitempty"`
 }
 
+// lifecycleFact represents a timestamped observation with optional resource or deadline metadata.
 type lifecycleFact struct {
 	ID        string          `json:"id,omitempty"`
 	At        json.RawMessage `json:"at"`
@@ -49,6 +54,7 @@ type lifecycleFact struct {
 	Forwarded int64           `json:"forwardedBudgetNs,omitempty"`
 }
 
+// Lifecycle expands compact lifecycle JSON into validated events and observation windows.
 func Lifecycle(data []byte) (evidence.Batch, error) {
 	var log lifecycleLog
 	if err := Strict(data, &log); err != nil {
@@ -68,6 +74,7 @@ func Lifecycle(data []byte) (evidence.Batch, error) {
 	return batch, batch.Validate()
 }
 
+// normalize expands one compact attempt in stable operation order.
 func (l lifecycleLog) normalize(input lifecycleAttempt) (evidence.Attempt, error) {
 	attempt := evidence.Attempt{ID: input.ID}
 	for _, id := range slices.Sorted(maps.Keys(input.Operations)) {
@@ -85,6 +92,7 @@ func (l lifecycleLog) normalize(input lifecycleAttempt) (evidence.Attempt, error
 	return attempt, nil
 }
 
+// appendObservations expands observed event kinds and attaches any resource or completeness facts.
 func (l lifecycleLog) appendObservations(attempt *evidence.Attempt, id string, op lifecycleOperation) error {
 	for _, kind := range slices.Sorted(maps.Keys(op.Observed)) {
 		if err := l.appendFacts(attempt, id, kind, op.Observed[kind]); err != nil {
@@ -105,6 +113,7 @@ func (l lifecycleLog) appendObservations(attempt *evidence.Attempt, id string, o
 	return nil
 }
 
+// appendResources validates resource identities and expands grouped observations in stable order.
 func (l lifecycleLog) appendResources(attempt *evidence.Attempt, operation string, resources map[string]resourceLifecycle) error {
 	for _, resource := range slices.Sorted(maps.Keys(resources)) {
 		facts := resources[resource]
@@ -118,11 +127,13 @@ func (l lifecycleLog) appendResources(attempt *evidence.Attempt, operation strin
 	return nil
 }
 
+// appendResource emits only the resource facts included by the producer.
 func (l lifecycleLog) appendResource(attempt *evidence.Attempt, operation, resource string, facts resourceLifecycle) error {
 	for _, observation := range []struct {
 		kind evidence.Kind
 		raw  json.RawMessage
 	}{{evidence.Acquired, facts.Acquired}, {evidence.Active, facts.Active}, {evidence.Released, facts.Released}} {
+		// An omitted observation contributes no event, even when another event proves the operation stopped.
 		if len(observation.raw) == 0 {
 			continue
 		}
@@ -135,6 +146,7 @@ func (l lifecycleLog) appendResource(attempt *evidence.Attempt, operation, resou
 	return nil
 }
 
+// appendFacts turns compact observations of a given kind into canonical events.
 func (l lifecycleLog) appendFacts(attempt *evidence.Attempt, op string, kind evidence.Kind, raw json.RawMessage) error {
 	facts, err := lifecycleFacts(raw)
 	if err != nil {
@@ -154,6 +166,7 @@ func (l lifecycleLog) appendFacts(attempt *evidence.Attempt, op string, kind evi
 	return nil
 }
 
+// appendLifecycleEvent adds an event and supplies a stable ID when the producer omits one.
 func appendLifecycleEvent(attempt *evidence.Attempt, event evidence.Event) {
 	if event.ID == "" {
 		event.ID = factID(event)
@@ -161,11 +174,13 @@ func appendLifecycleEvent(attempt *evidence.Attempt, event evidence.Event) {
 	attempt.Events = append(attempt.Events, event)
 }
 
+// factID derives a reproducible identity from the event's evidence fields.
 func factID(event evidence.Event) string {
 	data, _ := json.Marshal(event)
 	return fmt.Sprintf("log-%x", sha256.Sum256(data))
 }
 
+// lifecycleFacts decodes the supported shapes for one or more observations.
 func lifecycleFacts(raw json.RawMessage) ([]lifecycleFact, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) != 0 && raw[0] == '{' {
@@ -187,6 +202,7 @@ func lifecycleFacts(raw json.RawMessage) ([]lifecycleFact, error) {
 	return []lifecycleFact{{At: raw}}, nil
 }
 
+// factObjects recognizes a list of observation objects without confusing it with timestamp bounds.
 func factObjects(raw json.RawMessage) []json.RawMessage {
 	if len(raw) == 0 || raw[0] != '[' {
 		return nil
@@ -202,6 +218,7 @@ func factObjects(raw json.RawMessage) []json.RawMessage {
 	return nil
 }
 
+// factTime decodes an exact timestamp or explicit bounds in the document clock.
 func (l lifecycleLog) factTime(raw json.RawMessage) (evidence.Time, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) > 0 && raw[0] == '[' {
@@ -217,6 +234,7 @@ func (l lifecycleLog) factTime(raw json.RawMessage) (evidence.Time, error) {
 	return evidence.Time{}, fmt.Errorf("expected nanoseconds or a pair of nanosecond bounds")
 }
 
+// time attaches the document's clock domain to an observation interval.
 func (l lifecycleLog) time(lower, upper int64) evidence.Time {
 	return evidence.Time{Clock: l.Clock, Earliest: lower, Latest: upper}
 }

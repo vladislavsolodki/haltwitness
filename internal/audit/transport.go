@@ -30,20 +30,24 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 )
 
+// AttemptHeader correlates HTTP requests with evidence for their individual audit attempt.
 const AttemptHeader = "X-HaltWitness-Attempt"
 
+// adapter provides the request call and transport cleanup for an individual audit attempt.
 type adapter struct {
 	call       func(context.Context, string) error
 	close      func()
 	disconnect func()
 }
 
+// network holds the endpoint and allowed address ranges enforced at dial time.
 type network struct {
 	address      string
 	allowed      []netip.Prefix
 	loopbackOnly bool
 }
 
+// dial resolves the authorized host and connects only to a validated address.
 func (n network) dial(ctx context.Context, address string) (net.Conn, error) {
 	if address != n.address {
 		return nil, fmt.Errorf("unexpected dial destination")
@@ -62,9 +66,11 @@ func (n network) dial(ctx context.Context, address string) (net.Conn, error) {
 		}
 	}
 	var dialer net.Dialer
+	// Dial the validated address directly to avoid a second lookup after authorization.
 	return dialer.DialContext(ctx, "tcp", net.JoinHostPort(ips[0].Unmap().String(), port))
 }
 
+// permitted checks an address against authorized ranges and any required loopback restriction.
 func (n network) permitted(ip netip.Addr) bool {
 	if n.loopbackOnly && !ip.IsLoopback() {
 		return false
@@ -77,6 +83,7 @@ func (n network) permitted(ip netip.Addr) bool {
 	return false
 }
 
+// makeAdapter selects the transport after applying network and credential authorization.
 func makeAdapter(c Config, a Authorization, endpoint *url.URL) (adapter, error) {
 	scopes, err := prefixes(a.AllowedIPs)
 	if err != nil {
@@ -97,6 +104,7 @@ func makeAdapter(c Config, a Authorization, endpoint *url.URL) (adapter, error) 
 	return httpAdapter(c, netConfig, token), nil
 }
 
+// bearer reads only the named credential and rejects values unsafe for request headers.
 func bearer(name string) (string, error) {
 	if name == "" {
 		return "", nil
@@ -108,6 +116,7 @@ func bearer(name string) (string, error) {
 	return value, nil
 }
 
+// httpAdapter builds an HTTP client without redirects or connection reuse for the controlled audit.
 func httpAdapter(c Config, n network, bearer string) adapter {
 	var wire net.Conn
 	var held = make(chan net.Conn, 1)
@@ -138,6 +147,7 @@ func httpAdapter(c Config, n network, bearer string) adapter {
 	return adapter{call: run, close: transport.CloseIdleConnections, disconnect: drop}
 }
 
+// invokeHTTP sends the authorized request and bounds the response body before classifying transport completion.
 func invokeHTTP(ctx context.Context, client *http.Client, target Target, bearer, id string) error {
 	req, err := http.NewRequestWithContext(ctx, target.Operation, target.URL, strings.NewReader(target.Body))
 	if err != nil {
@@ -168,6 +178,7 @@ func invokeHTTP(ctx context.Context, client *http.Client, target Target, bearer,
 	return nil
 }
 
+// grpcAdapter configures a unary gRPC client with the authorized descriptor, destination, and TLS policy.
 func grpcAdapter(c Config, a Authorization, u *url.URL, n network, bearer string) (adapter, error) {
 	method, err := methodDescriptor(a, c.Target.Operation)
 	if err != nil {
@@ -189,6 +200,7 @@ func grpcAdapter(c Config, a Authorization, u *url.URL, n network, bearer string
 	return adapter{call: run, close: func() { _ = conn.Close() }}, nil
 }
 
+// methodDescriptor checks the authorized descriptor digest and resolves a matching unary method.
 func methodDescriptor(a Authorization, operation string) (protoreflect.MethodDescriptor, error) {
 	file, err := os.Open(a.DescriptorFile)
 	if err != nil {
@@ -216,6 +228,7 @@ func methodDescriptor(a Authorization, operation string) (protoreflect.MethodDes
 	return method, nil
 }
 
+// invokeGRPC uses dynamic messages to invoke the authorized unary method and attach attempt metadata.
 func invokeGRPC(ctx context.Context, conn *grpc.ClientConn, method protoreflect.MethodDescriptor, target Target, bearer, id string) error {
 	request := dynamicpb.NewMessage(method.Input())
 	if strings.TrimSpace(target.Body) != "" {
@@ -236,10 +249,12 @@ func invokeGRPC(ctx context.Context, conn *grpc.ClientConn, method protoreflect.
 
 var errUnaryGRPC = errors.New("unary gRPC call failed")
 
+// grpcCallError maps matching local context signals while rejecting unrelated transport statuses.
 func grpcCallError(ctx context.Context, err error) error {
 	switch status.Code(err) {
 	case codes.DeadlineExceeded:
 		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			// A remote deadline response can arrive before the already-due local timer signals.
 			<-ctx.Done()
 			return ctx.Err()
 		}

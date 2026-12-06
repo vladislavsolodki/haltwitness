@@ -40,6 +40,7 @@ code{font-size:.875em} summary{cursor:pointer} :focus-visible{outline:2px solid 
 <tbody>{{range .Events}}<tr><td>{{.Operation}}</td><td>{{.Kind}}</td><td>{{.At.Clock}}</td><td>{{.At.Earliest}}–{{.At.Latest}} ns</td></tr>{{end}}</tbody></table></details>{{end}}
 </body></html>`
 
+// Write renders a report in a supported CLI output format.
 func Write(w io.Writer, format string, report evidence.Report) error {
 	switch format {
 	case "json":
@@ -61,6 +62,7 @@ func Write(w io.Writer, format string, report evidence.Report) error {
 	}
 }
 
+// writeText renders a report for the terminal or Markdown, sanitizing imported text.
 func writeText(w io.Writer, format string, report evidence.Report) error {
 	var text strings.Builder
 	if format == "markdown" {
@@ -74,6 +76,7 @@ func writeText(w io.Writer, format string, report evidence.Report) error {
 	return err
 }
 
+// writeFinding renders one finding together with evidence, timing, and recovery guidance when available.
 func writeFinding(text *strings.Builder, format string, f evidence.Finding) {
 	prefix := ""
 	if format == "markdown" {
@@ -102,6 +105,7 @@ func writeFinding(text *strings.Builder, format string, f evidence.Finding) {
 	}
 }
 
+// sanitize removes unsafe display characters before rendering externally supplied values.
 func sanitize(value, format string) string {
 	value = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -115,6 +119,7 @@ func sanitize(value, format string) string {
 	return value
 }
 
+// suite models the JUnit test suite emitted for a report.
 type suite struct {
 	XMLName  xml.Name   `xml:"testsuite"`
 	Name     string     `xml:"name,attr"`
@@ -125,6 +130,7 @@ type suite struct {
 	Cases    []testcase `xml:"testcase"`
 }
 
+// testcase models a JUnit result for an evaluated requirement.
 type testcase struct {
 	Class   string   `xml:"classname,attr"`
 	Name    string   `xml:"name,attr"`
@@ -133,10 +139,12 @@ type testcase struct {
 	Skipped *message `xml:"skipped,omitempty"`
 }
 
+// message contains the diagnostic detail of a JUnit result.
 type message struct {
 	Summary string `xml:"message,attr"`
 }
 
+// writeJUnit serializes report findings as JUnit XML.
 func writeJUnit(w io.Writer, report evidence.Report) error {
 	s := suite{Name: "HaltWitness", Tests: len(report.Findings)}
 	for _, f := range report.Findings {
@@ -155,6 +163,7 @@ func writeJUnit(w io.Writer, report evidence.Report) error {
 	return out.Encode(s)
 }
 
+// addCase maps a finding to a JUnit result while retaining its verification status.
 func addCase(s *suite, f evidence.Finding) {
 	c := testcase{Class: f.Service, Name: f.Attempt + "/" + f.Operation + "/" + f.Requirement}
 	detail := &message{Summary: f.Observed}
@@ -172,6 +181,7 @@ func addCase(s *suite, f evidence.Finding) {
 	s.Cases = append(s.Cases, c)
 }
 
+// Cohort summarizes the attempts and findings in one report.
 type Cohort struct {
 	Attempts     int `json:"attempts"`
 	Verified     int `json:"verified"`
@@ -180,6 +190,7 @@ type Cohort struct {
 	LateRetries  int `json:"lateRetries"`
 }
 
+// Change compares baseline and candidate timing bounds for a requirement.
 type Change struct {
 	Requirement      string           `json:"requirement"`
 	BaselineSamples  int              `json:"baselineSamples"`
@@ -188,6 +199,7 @@ type Change struct {
 	Candidate        *evidence.Bounds `json:"candidateEnvelope,omitempty"`
 }
 
+// Comparison combines summary counts and timing envelopes for compatible reports.
 type Comparison struct {
 	Version    int      `json:"version"`
 	Definition string   `json:"definition"`
@@ -196,6 +208,7 @@ type Comparison struct {
 	Timing     []Change `json:"timing"`
 }
 
+// Compare summarizes timing and outcome changes between reports for the same experiment and policy.
 func Compare(baseline, candidate evidence.Report) (Comparison, error) {
 	if baseline.Version != 1 || candidate.Version != 1 || baseline.Definition != candidate.Definition || baseline.Policy != candidate.Policy {
 		return Comparison{}, fmt.Errorf("incompatible report definition, schema version, or policy")
@@ -209,6 +222,7 @@ func Compare(baseline, candidate evidence.Report) (Comparison, error) {
 	return c, nil
 }
 
+// cohort counts findings and affected attempts for each verification outcome.
 func cohort(report evidence.Report) Cohort {
 	c := Cohort{Attempts: report.Attempts}
 	found := map[evidence.Classification]map[string]bool{}
@@ -233,6 +247,7 @@ func cohort(report evidence.Report) Cohort {
 	return c
 }
 
+// envelope returns the combined timing bounds and sample count for matching findings.
 func envelope(findings []evidence.Finding, prefix string) (*evidence.Bounds, int) {
 	var bounds []evidence.Bounds
 	for _, f := range findings {
@@ -248,6 +263,7 @@ func envelope(findings []evidence.Finding, prefix string) (*evidence.Bounds, int
 	return &evidence.Bounds{Lower: lower.Lower, Upper: upper.Upper}, len(bounds)
 }
 
+// compare orders integer timing values without subtracting them.
 func compare(a, b int64) int {
 	switch {
 	case a < b:
@@ -259,6 +275,7 @@ func compare(a, b int64) int {
 	}
 }
 
+// WriteComparison renders a comparison in the JSON or HTML format.
 func WriteComparison(w io.Writer, format string, c Comparison) error {
 	switch format {
 	case "", "json":

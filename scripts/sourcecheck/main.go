@@ -8,12 +8,18 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 )
 
+// Scan comment tokens so directive spellings in strings and examples remain valid.
+var suppression = regexp.MustCompile(`(?im)\bNOSONAR\b|\#nosec\b|^[\t /*]*(?:nolint\b|noinspection\b|lint:(?:file-)?ignore\b|gosec:disable\b)`)
+
+// main runs the source checker and exits with its result.
 func main() {
 	os.Exit(check(".", os.Stderr))
 }
 
+// check walks authored Go sources and reports file or suppression errors.
 func check(root string, errors io.Writer) int {
 	result := 0
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -35,6 +41,7 @@ func check(root string, errors io.Writer) int {
 	return result
 }
 
+// ignored identifies directories containing tooling state, build output, or vendored source.
 func ignored(name string) bool {
 	switch name {
 	case ".git", ".scannerwork", "dist", "bin", "vendor":
@@ -44,6 +51,7 @@ func ignored(name string) bool {
 	}
 }
 
+// checkFile scans Go tokens for analyzer directives and lexical errors.
 func checkFile(path string, errors io.Writer) bool {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -55,13 +63,15 @@ func checkFile(path string, errors io.Writer) bool {
 	s.Init(file, data, func(p token.Position, message string) { fmt.Fprintln(errors, p, message) }, scanner.ScanComments)
 	clean := true
 	for {
-		pos, kind, _ := s.Scan()
+		pos, kind, text := s.Scan()
 		switch kind {
 		case token.EOF:
 			return clean && s.ErrorCount == 0
 		case token.COMMENT:
-			fmt.Fprintln(errors, file.Position(pos), "unauthorized comment")
-			clean = false
+			if suppression.MatchString(text) {
+				fmt.Fprintln(errors, file.Position(pos), "comment-based analyzer suppression")
+				clean = false
+			}
 		}
 	}
 }

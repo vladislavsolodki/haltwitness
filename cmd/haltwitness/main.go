@@ -65,12 +65,14 @@ maxRequestBytes: 0
 receiver: %q
 `
 
+// cli binds the standard streams so commands can run independently of the process entry point.
 type cli struct {
 	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer
 }
 
+// main ties CLI execution to interrupt handling and exits with the command's status.
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -78,6 +80,7 @@ func main() {
 	os.Exit(cmd.run(ctx, os.Args[1:]))
 }
 
+// run writes a user-facing diagnostic and maps command errors to the CLI error status.
 func (c cli) run(ctx context.Context, args []string) int {
 	code, err := c.dispatch(ctx, args)
 	if err != nil {
@@ -87,11 +90,13 @@ func (c cli) run(ctx context.Context, args []string) int {
 	return code
 }
 
+// parsed keeps positional paths separate from named command options.
 type parsed struct {
 	paths   []string
 	options map[string]string
 }
 
+// parse accepts only command-specific options with explicit values and rejects duplicates.
 func parse(args []string, allowed ...string) (parsed, error) {
 	out := parsed{options: map[string]string{}}
 	for len(args) > 0 {
@@ -110,6 +115,7 @@ func parse(args []string, allowed ...string) (parsed, error) {
 	return out, nil
 }
 
+// listed reports whether a command allows the named option.
 func listed(keys []string, name string) bool {
 	for _, key := range keys {
 		if key == name {
@@ -119,6 +125,7 @@ func listed(keys []string, name string) bool {
 	return false
 }
 
+// dispatch routes the subcommand and checks the argument shape of utility commands.
 func (c cli) dispatch(ctx context.Context, args []string) (int, error) {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		_, err := io.WriteString(c.stdout, help)
@@ -149,6 +156,7 @@ func (c cli) dispatch(ctx context.Context, args []string) (int, error) {
 	}
 }
 
+// data reads bounded input from standard input or a regular file.
 func (c cli) data(path string) ([]byte, error) {
 	if path == "-" {
 		return ingest.Read(c.stdin, ingest.DocumentLimit)
@@ -165,6 +173,7 @@ func (c cli) data(path string) ([]byte, error) {
 	return ingest.Read(file, ingest.DocumentLimit)
 }
 
+// load loads a JSON or YAML document using strict field validation.
 func (c cli) load(path string, target any) error {
 	data, err := c.data(path)
 	if err != nil {
@@ -173,6 +182,7 @@ func (c cli) load(path string, target any) error {
 	return ingest.Strict(data, target)
 }
 
+// init creates matching intent and authorization files and rolls back a partial creation.
 func (c cli) init(args []string) (int, error) {
 	intent, authority, err := initDocuments(args)
 	if err != nil {
@@ -191,6 +201,7 @@ func (c cli) init(args []string) (int, error) {
 	return 0, err
 }
 
+// initDocuments renders an authorized loopback HTTP example after validating both endpoints.
 func initDocuments(args []string) ([]byte, []byte, error) {
 	p, err := parse(args, "url", "receiver")
 	if err != nil || len(p.paths) != 0 {
@@ -217,6 +228,7 @@ func initDocuments(args []string) ([]byte, []byte, error) {
 	return fmt.Appendf(nil, auditExample, target), fmt.Appendf(nil, authorizationExample, target, prefix, receiver), nil
 }
 
+// loopbackPrefix requires a numeric loopback address and returns the narrow host prefix for authorization.
 func loopbackPrefix(address string) (string, error) {
 	host, port, err := net.SplitHostPort(address)
 	ip, ipErr := netip.ParseAddr(host)
@@ -227,6 +239,7 @@ func loopbackPrefix(address string) (string, error) {
 	return netip.PrefixFrom(ip, ip.BitLen()).String(), nil
 }
 
+// writeNew creates a private output file without replacing an existing path and removes partial writes.
 func writeNew(path string, data []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
@@ -239,6 +252,7 @@ func writeNew(path string, data []byte) error {
 	return nil
 }
 
+// validate validates an audit intent without running the experiment.
 func (c cli) validate(args []string) (int, error) {
 	if len(args) != 1 {
 		return 0, errors.New("validate requires one audit document")
@@ -254,12 +268,14 @@ func (c cli) validate(args []string) (int, error) {
 	return 0, err
 }
 
+// offlinePolicy holds verification expectations and source mappings supplied outside an audit configuration.
 type offlinePolicy struct {
 	audit.Expectations
 	TrustedSources []string             `json:"trustedSources,omitempty"`
 	OTLPEvents     ingest.EventMappings `json:"otlpEvents,omitempty"`
 }
 
+// analyze normalizes existing telemetry and evaluates it under the selected policy.
 func (c cli) analyze(args []string) (int, error) {
 	p, err := parse(args, "format", "policy")
 	if err != nil || len(p.paths) != 1 {
@@ -288,6 +304,7 @@ func (c cli) analyze(args []string) (int, error) {
 	return c.render(batch, policy, p.options["format"])
 }
 
+// readPolicy loads a policy and validates its OTLP aliases before they can be used to decode events.
 func (c cli) readPolicy(path string) (offlinePolicy, error) {
 	var policy offlinePolicy
 	if path == "" {
@@ -299,6 +316,7 @@ func (c cli) readPolicy(path string) (offlinePolicy, error) {
 	return policy, policy.OTLPEvents.Validate()
 }
 
+// applyPolicy applies an external audit policy while keeping source trust in the authorization document.
 func (c cli) applyPolicy(path string, config *audit.Config) error {
 	if path == "" {
 		return nil
@@ -317,6 +335,7 @@ func (c cli) applyPolicy(path string, config *audit.Config) error {
 	return nil
 }
 
+// audit runs the authorized experiment and can persist normalized evidence for offline replay.
 func (c cli) audit(ctx context.Context, args []string) (int, error) {
 	p, err := parse(args, "format", "authorization", "evidence", "policy")
 	if err != nil || len(p.paths) != 1 || p.options["authorization"] == "" {
@@ -349,6 +368,7 @@ func (c cli) audit(ctx context.Context, args []string) (int, error) {
 	return c.render(batch, policy, p.options["format"])
 }
 
+// render evaluates evidence, writes the requested report, and returns the evaluation status.
 func (c cli) render(batch evidence.Batch, policy evidence.Policy, format string) (int, error) {
 	report, err := evidence.Analyze(batch, policy)
 	if err != nil {
@@ -360,6 +380,7 @@ func (c cli) render(batch evidence.Batch, policy evidence.Policy, format string)
 	return report.ExitCode(), output.Write(c.stdout, format, report)
 }
 
+// report renders a saved JSON report without rerunning its audit.
 func (c cli) report(args []string) (int, error) {
 	p, err := parse(args, "format")
 	if err != nil || len(p.paths) != 1 {
@@ -379,6 +400,7 @@ func (c cli) report(args []string) (int, error) {
 	return 0, output.Write(c.stdout, format, report)
 }
 
+// compare renders a comparison of compatible reports and returns the candidate's verification status.
 func (c cli) compare(args []string) (int, error) {
 	p, err := parse(args, "format")
 	if err != nil || len(p.paths) != 2 {

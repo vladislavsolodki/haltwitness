@@ -13,6 +13,7 @@ import (
 
 const sampleOTLP = `{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"inventory"}}]},"scopeSpans":[{"spans":[{"traceId":"aabbccddeeff00112233445566778899","spanId":"0102030405060708","name":"call","startTimeUnixNano":"10","endTimeUnixNano":"28","attributes":[{"key":"haltwitness.clock","value":{"stringValue":"sim"}}],"events":[{"name":"informational","timeUnixNano":"11"},{"name":"haltwitness.started","timeUnixNano":"11"},{"name":"haltwitness.cancel_initiated","timeUnixNano":"12"},{"name":"haltwitness.stopped","timeUnixNano":"18"},{"name":"haltwitness.observation_complete","timeUnixNano":"28","attributes":[{"key":"observation.kind","value":{"stringValue":"retry_started"}},{"key":"observation.opening_ns","value":{"intValue":"7"}}]}]}]}]}]}`
 
+// TestReadAndStrict checks input bounds and strict decoding of JSON and YAML configuration.
 func TestReadAndStrict(t *testing.T) {
 	if _, err := Read(strings.NewReader("abcd"), 3); err == nil {
 		t.Fatal("size accepted")
@@ -40,6 +41,7 @@ func TestReadAndStrict(t *testing.T) {
 	}
 }
 
+// TestJSONLimits checks rejection of malformed JSON, trailing data, and excessive nesting.
 func TestJSONLimits(t *testing.T) {
 	for _, doc := range []string{"{", "{1:2}", "1 2", "[1,", strings.Repeat("[", 50) + strings.Repeat("]", 50)} {
 		if ValidateJSON([]byte(doc)) == nil {
@@ -48,6 +50,7 @@ func TestJSONLimits(t *testing.T) {
 	}
 }
 
+// TestOTLP checks that explicit OTLP events supply lifecycle and completeness evidence.
 func TestOTLP(t *testing.T) {
 	a, err := Load([]byte(sampleOTLP))
 	if err != nil || len(a.Attempts) != 1 {
@@ -65,6 +68,7 @@ func TestOTLP(t *testing.T) {
 	}
 }
 
+// TestBinaryOTLP checks that a Protobuf span without explicit correlation attributes loads as one attempt.
 func TestBinaryOTLP(t *testing.T) {
 	msg := &collector.ExportTraceServiceRequest{ResourceSpans: []*trace.ResourceSpans{
 		{ScopeSpans: []*trace.ScopeSpans{{Spans: []*trace.Span{
@@ -81,6 +85,7 @@ func TestBinaryOTLP(t *testing.T) {
 	}
 }
 
+// TestRejectedEvidence checks that malformed inputs fail before policy evaluation.
 func TestRejectedEvidence(t *testing.T) {
 	bad := []string{"", "\x00\xff", `{"resourceSpans":null}`, `{"resourceSpans":"wrong"}`, `{"resourceSpans":[], "resourceSpans":[]}`, `{"version":2,"attempts":[]}`, `{"version":2,"secret":""}`, `{"value":`}
 	for _, input := range bad {
@@ -90,6 +95,7 @@ func TestRejectedEvidence(t *testing.T) {
 	}
 }
 
+// TestNormalizedInput checks that versioned normalized evidence loads directly.
 func TestNormalizedInput(t *testing.T) {
 	b, err := Load([]byte(`{"version":1,"definition":"test","attempts":[{"id":"one","operations":[{"id":"a","service":"test"}],"events":[]}]}`))
 	if err != nil || b.Version != 1 {
@@ -97,6 +103,7 @@ func TestNormalizedInput(t *testing.T) {
 	}
 }
 
+// TestOTLPDuplicateAndParentIdentity checks that repeated spans and trace-local parent identities normalize consistently.
 func TestOTLPDuplicateAndParentIdentity(t *testing.T) {
 	msg, err := decodeOTLP([]byte(sampleOTLP))
 	if err != nil {
@@ -115,6 +122,7 @@ func TestOTLPDuplicateAndParentIdentity(t *testing.T) {
 	}
 }
 
+// TestServiceScopedOTLPMapping checks that an event alias only applies to its configured service.
 func TestServiceScopedOTLPMapping(t *testing.T) {
 	payload := strings.Replace(sampleOTLP, "haltwitness.stopped", "worker.finished", 1)
 	m := EventMappings{"inventory": {"worker.finished": evidence.Stopped}}
@@ -142,6 +150,7 @@ func TestServiceScopedOTLPMapping(t *testing.T) {
 	}
 }
 
+// TestMappingRejectsStructuralAndCompletenessAliases checks that aliases cannot forge structural observations or completeness claims.
 func TestMappingRejectsStructuralAndCompletenessAliases(t *testing.T) {
 	for _, m := range []EventMappings{
 		{"bad service": {"finish": evidence.Stopped}},

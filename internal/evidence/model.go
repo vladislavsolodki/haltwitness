@@ -2,6 +2,7 @@ package evidence
 
 import "time"
 
+// Classification describes the outcome of an individual verification requirement.
 type Classification string
 
 const (
@@ -11,6 +12,7 @@ const (
 	Inconclusive Classification = "INCONCLUSIVE"
 )
 
+// Kind identifies the lifecycle or observation fact recorded by an event.
 type Kind string
 
 const (
@@ -34,6 +36,7 @@ const (
 	Deadline         Kind = "deadline_forwarded"
 )
 
+// Scope defines how policy applies to an operation within a cancellation boundary.
 type Scope string
 
 const (
@@ -43,12 +46,14 @@ const (
 	Excluded Scope = "excluded"
 )
 
+// Time bounds an observation in a named clock domain. Equal endpoints denote an exact timestamp.
 type Time struct {
 	Clock    string `json:"clock"`
 	Earliest int64  `json:"earliestNs"`
 	Latest   int64  `json:"latestNs"`
 }
 
+// Operation identifies a unit of work and its optional parent within an attempt.
 type Operation struct {
 	ID          string `json:"id"`
 	Parent      string `json:"parent,omitempty"`
@@ -57,6 +62,7 @@ type Operation struct {
 	Propagation string `json:"propagation,omitempty"`
 }
 
+// Event records one observation with its operation, time bounds, and source.
 type Event struct {
 	ID                string `json:"id"`
 	Operation         string `json:"operation"`
@@ -68,6 +74,8 @@ type Event struct {
 	ForwardedBudgetNS int64  `json:"forwardedBudgetNs,omitempty"`
 }
 
+// Window records a producer's completeness claim for one operation and event kind.
+// The evaluator checks the claim against the policy's trusted sources and required interval.
 type Window struct {
 	Source     string `json:"source"`
 	Operation  string `json:"operation"`
@@ -79,6 +87,7 @@ type Window struct {
 	Closed     bool   `json:"closed"`
 }
 
+// Attempt groups observations from one execution. Operation and resource correlation are attempt-local.
 type Attempt struct {
 	ID               string      `json:"id"`
 	Operations       []Operation `json:"operations"`
@@ -87,12 +96,14 @@ type Attempt struct {
 	CancellationMode string      `json:"cancellationMode,omitempty"`
 }
 
+// Batch is the versioned evidence model shared by offline ingestion and live audits.
 type Batch struct {
 	Version    int       `json:"version"`
 	Definition string    `json:"definition"`
 	Attempts   []Attempt `json:"attempts"`
 }
 
+// Policy sets verification limits and identifies the sources allowed to establish completeness.
 type Policy struct {
 	TerminationWithin time.Duration
 	PropagationWithin time.Duration
@@ -102,11 +113,13 @@ type Policy struct {
 	TrustedSources    map[string]bool
 }
 
+// Bounds holds the smallest and largest elapsed times consistent with the observations.
 type Bounds struct {
 	Lower int64 `json:"lowerNs"`
 	Upper int64 `json:"upperNs"`
 }
 
+// Finding explains a policy result and links it to observations or missing evidence.
 type Finding struct {
 	ID             string         `json:"id"`
 	Attempt        string         `json:"attempt"`
@@ -127,6 +140,7 @@ type Finding struct {
 	FromService    string         `json:"fromService,omitempty"`
 }
 
+// Report contains findings and the normalized attempt evidence used to evaluate them.
 type Report struct {
 	Version    int               `json:"version"`
 	Definition string            `json:"definition"`
@@ -136,6 +150,7 @@ type Report struct {
 	Timeline   []Attempt         `json:"timeline,omitempty"`
 }
 
+// PolicyDescription serializes the policy limits used to produce a report.
 type PolicyDescription struct {
 	TerminationWithin string `json:"terminationWithin"`
 	PropagationWithin string `json:"propagationWithin"`
@@ -144,6 +159,7 @@ type PolicyDescription struct {
 	ProhibitRetries   bool   `json:"prohibitRetries"`
 }
 
+// DefaultPolicy supplies the built-in audit limits and prohibits late retries.
 func DefaultPolicy() Policy {
 	return Policy{
 		TerminationWithin: 200 * time.Millisecond,
@@ -154,6 +170,7 @@ func DefaultPolicy() Policy {
 	}
 }
 
+// Description returns the serializable policy limits used for report comparison.
 func (p Policy) Description() PolicyDescription {
 	return PolicyDescription{
 		TerminationWithin: p.TerminationWithin.String(),

@@ -9,13 +9,16 @@ import release
 
 
 class ArchiveTests(unittest.TestCase):
+    """Exercise native packaging and guard against mismatched or dirty inputs."""
     def test_native_archive_and_integrity_guards(self):
+        """Verify packaging from a committed tree and reject incorrect checksums and metadata."""
         run = release.command
         revision = run("git", "rev-parse", "HEAD", text=True).strip()
         system, arch = run("go", "env", "GOHOSTOS", "GOHOSTARCH", text=True).split()
         platform = f"{system}-{arch}"
 
         def commands(*args, **kwargs):
+            """Allow a dirty test checkout while leaving the archive and build subprocesses real."""
             if args[:3] == ("git", "--no-optional-locks", "status"):
                 return b""
             return run(*args, **kwargs)
@@ -39,6 +42,7 @@ class ArchiveTests(unittest.TestCase):
                 release.main(destination, "different-platform")
 
     def test_dirty_source_is_rejected(self):
+        """Require the release entry point to reject an uncommitted source tree."""
         with tempfile.TemporaryDirectory() as work, patch.object(release, "command", side_effect=["revision\n", b" M file"]):
             with self.assertRaisesRegex(RuntimeError, "clean committed"):
                 release.main(Path(work), "linux-amd64")

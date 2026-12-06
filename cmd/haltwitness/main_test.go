@@ -21,6 +21,7 @@ const normalized = `{
   {"id":"cancel","operation":"op","kind":"cancel_initiated","at":{"clock":"t","earliestNs":2,"latestNs":2},"source":"s"},
   {"id":"stop","operation":"op","kind":"stopped","at":{"clock":"t","earliestNs":3,"latestNs":3},"source":"s"}]}]}`
 
+// execute runs the CLI in process and captures its status, report, and diagnostics.
 func execute(t *testing.T, input string, args ...string) (int, string, string) {
 	t.Helper()
 	var out, diagnostics bytes.Buffer
@@ -29,6 +30,7 @@ func execute(t *testing.T, input string, args ...string) (int, string, string) {
 	return code, out.String(), diagnostics.String()
 }
 
+// put writes a fixture into a private temporary directory and returns its path.
 func put(t *testing.T, file, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), file)
@@ -38,6 +40,7 @@ func put(t *testing.T, file, body string) string {
 	return path
 }
 
+// TestAnalysisReportsAndComparison checks verified offline analysis, HTML rendering, comparison, and CLI exit codes.
 func TestAnalysisReportsAndComparison(t *testing.T) {
 	policy := put(t, "policy.yml", "prohibitRetries: false\ntrustedSources: [application]\n")
 	code, body, err := execute(t, normalized, "analyze", "-", "--format", "json", "--policy", policy)
@@ -63,6 +66,7 @@ func TestAnalysisReportsAndComparison(t *testing.T) {
 	}
 }
 
+// TestInitAndValidation checks that generated intent validates and execution still needs matching authorization.
 func TestInitAndValidation(t *testing.T) {
 	t.Chdir(t.TempDir())
 	code, _, diagnostics := execute(t, "", "init")
@@ -87,6 +91,7 @@ func TestInitAndValidation(t *testing.T) {
 	}
 }
 
+// TestInitRollsBack checks that a failure writing authorization leaves no partial intent file.
 func TestInitRollsBack(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := os.Mkdir("haltwitness-trusted.yml", 0700); err != nil {
@@ -101,6 +106,7 @@ func TestInitRollsBack(t *testing.T) {
 	}
 }
 
+// TestUsageErrors checks help, version, and diagnostics for malformed commands and incompatible reports.
 func TestUsageErrors(t *testing.T) {
 	for _, args := range [][]string{{"nonesuch"}, {"version", "ignore"}, {"init", "ignore"}, {"compare", "only"}, {"report"}, {"report", "missing"}, {"analyze", "missing"}, {"validate"}, {"validate", "missing"}, {"audit", "missing", "--authorization", "missing"}, {"analyze", "-", "--format"}, {"analyze", "-", "--policy", "missing"}} {
 		if code, _, diag := execute(t, "", args...); code != 3 || diag == "" {
@@ -121,6 +127,7 @@ func TestUsageErrors(t *testing.T) {
 	}
 }
 
+// TestOutputProtection checks that creating evidence cannot overwrite the target of an existing symlink.
 func TestOutputProtection(t *testing.T) {
 	path := put(t, "real", "safe")
 	link := filepath.Join(t.TempDir(), "link")
@@ -136,6 +143,7 @@ func TestOutputProtection(t *testing.T) {
 	}
 }
 
+// TestAuditWritesReplayableEvidence checks that a live audit writes reusable evidence and refuses to replace it.
 func TestAuditWritesReplayableEvidence(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	defer server.Close()
@@ -156,6 +164,7 @@ func TestAuditWritesReplayableEvidence(t *testing.T) {
 	}
 }
 
+// TestInvalidInputs checks that malformed evidence and unreadable inputs yield CLI errors.
 func TestInvalidInputs(t *testing.T) {
 	cases := [][]string{
 		{"analyze", "-"},
@@ -170,6 +179,7 @@ func TestInvalidInputs(t *testing.T) {
 	}
 }
 
+// TestInitLoopbackInputs checks that initialization admits only explicit, safe loopback endpoints.
 func TestInitLoopbackInputs(t *testing.T) {
 	t.Chdir(t.TempDir())
 	target := "http://127.0.0.1:38079/availability"
@@ -200,6 +210,7 @@ func TestInitLoopbackInputs(t *testing.T) {
 	}
 }
 
+// TestSharedAuditPolicyPreservesAuthorization checks that a shared policy cannot redefine trusted sources or combine with inline expectations.
 func TestSharedAuditPolicyPreservesAuthorization(t *testing.T) {
 	p := put(t, "policy.yml", "within: 50ms\notlpEvents:\n  inventory:\n    job.done: stopped\n")
 	var c audit.Config
