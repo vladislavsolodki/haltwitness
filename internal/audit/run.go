@@ -1,0 +1,249 @@
+package audit
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/vladislavsolodki/haltwitness/internal/evidence"
+)
+
+const auditClient = "audit-client"
+
+type clock struct {
+	epoch time.Time
+}
+
+func (c clock) now() int64 {
+	return c.epoch.UnixNano() + int64(time.Since(c.epoch))
+}
+
+func (c clock) at() evidence.Time {
+	now := c.now()
+	return evidence.Time{Clock: "unix", Earliest: now, Latest: now}
+}
+
+func Run(ctx context.Context, config Config, auth Authorization) (evidence.Batch, evidence.Policy, error) {
+	s, err := config.settings()
+	if err != nil {
+		return evidence.Batch{}, s.policy, err
+	}
+	if err := auth.authorize(config, s); err != nil {
+		return evidence.Batch{}, s.policy, err
+	}
+	s.policy.TrustedSources = map[string]bool{}
+	for _, source := range auth.TrustedSources {
+		s.policy.TrustedSources[source] = true
+	}
+	r, err := listen(auth.Receiver, config.OTLPEvents)
+	if err != nil {
+		return evidence.Batch{}, s.policy, fmt.Errorf("unable to start authorized telemetry receiver")
+	}
+	if r != nil {
+		defer r.close()
+	}
+	definitionBytes, _ := json.Marshal(config)
+	hash := sha256.Sum256(definitionBytes)
+	batch := evidence.Batch{Version: 1, Definition: "audit-" + hex.EncodeToString(hash[:16])}
+	for left := config.Experiment.Repetitions; left > 0; {
+		count := min(left, max(1, config.Experiment.Concurrency))
+		entries, err := runWave(ctx, config, auth, s, r, count)
+		if err != nil {
+			return batch, s.policy, err
+		}
+		batch.Attempts = append(batch.Attempts, entries...)
+		left -= count
+	}
+	return batch, s.policy, nil
+}
+
+func runWave(ctx context.Context, c Config, a Authorization, s settings, r *receiver, count int) ([]evidence.Attempt, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var workers sync.WaitGroup
+	result := make([]evidence.Attempt, count)
+	failures := make([]error, count)
+	for i := range result {
+		workers.Go(func() {
+			result[i], failures[i] = runAttempt(ctx, c, a, s, r)
+			if failures[i] != nil {
+				cancel()
+			}
+		})
+	}
+	workers.Wait()
+	return result, errors.Join(failures...)
+}
+
+func runAttempt(ctx context.Context, c Config, a Authorization, s settings, r *receiver) (evidence.Attempt, error) {
+	adapter, err := makeAdapter(c, a, s.endpoint)
+	if err != nil {
+		return evidence.Attempt{}, err
+	}
+	defer adapter.close()
+	setupCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+	p, err := openPostgres(setupCtx, a)
+	stop()
+	if err != nil {
+		return evidence.Attempt{}, err
+	}
+	if p != nil {
+		defer p.close()
+	}
+	id := "hw-" + rand.Text()
+	attempt := evidence.Attempt{ID: id, CancellationMode: c.Experiment.Mode, Operations: []evidence.Operation{{ID: "request", Service: auditClient, Scope: evidence.Excluded}}}
+	if p != nil {
+		attempt.Operations = append(attempt.Operations, evidence.Operation{ID: postgresOperation, Parent: "request", Scope: evidence.Required, Service: postgresOperation, Propagation: "unsupported"})
+	}
+	r.register(id)
+	defer r.forget(id)
+	x := experiment{config: c.Experiment, settings: s, adapter: adapter, receiver: r, pg: p, clock: clock{epoch: time.Now()}}
+	err = x.execute(ctx, &attempt)
+	return attempt, err
+}
+
+type experiment struct {
+	config   Experiment
+	settings settings
+	adapter  adapter
+	receiver *receiver
+	pg       *postgres
+	clock    clock
+}
+
+func (x experiment) execute(ctx context.Context, a *evidence.Attempt) error {
+	total, finish := context.WithTimeout(ctx, x.settings.after+x.settings.observe+time.Second)
+	defer finish()
+	request, cancel := requestContext(total, x.config.Mode, x.settings.after)
+	defer cancel()
+	returned := make(chan error, 1)
+	go func() { returned <- x.adapter.call(request, a.ID) }()
+	tick := time.NewTicker(sampleInterval)
+	defer tick.Stop()
+	trigger, err := x.waitTrigger(total, request, a, tick, returned)
+	if err != nil {
+		cancel()
+		return err
+	}
+	if trigger {
+		appendEvent(a, "request", evidence.Initiated, auditClient, x.cancellationTime(request))
+		x.interrupt(cancel)
+	}
+	return x.observe(total, a, tick, returned, trigger)
+}
+
+func (x experiment) cancellationTime(ctx context.Context) evidence.Time {
+	if deadline, ok := ctx.Deadline(); ok && x.config.Mode == "deadline" {
+		ns := x.clock.epoch.UnixNano() + int64(deadline.Sub(x.clock.epoch))
+		return evidence.Time{Clock: "unix", Earliest: ns, Latest: ns}
+	}
+	return x.clock.at()
+}
+
+func requestContext(ctx context.Context, mode string, after time.Duration) (context.Context, context.CancelFunc) {
+	if mode == "deadline" {
+		return context.WithTimeout(ctx, after)
+	}
+	return context.WithCancel(ctx)
+}
+
+func (x experiment) poll(ctx context.Context, a *evidence.Attempt) {
+	x.receiver.collect(a, false, x.pg != nil)
+	x.pg.probe(ctx, a, x.clock)
+}
+
+func (x experiment) waitTrigger(total, request context.Context, a *evidence.Attempt, tick *time.Ticker, returned chan error) (bool, error) {
+	timer := time.NewTimer(x.settings.after)
+	defer timer.Stop()
+	for {
+		select {
+		case <-tick.C:
+			x.poll(total, a)
+			if ready(a) && x.config.Trigger == "started" && x.config.Mode != "deadline" {
+				return true, nil
+			}
+		case <-request.Done():
+			return errors.Is(request.Err(), context.DeadlineExceeded), nil
+		case <-timer.C:
+			if x.config.Mode == "deadline" {
+				<-request.Done()
+				return true, nil
+			}
+			return x.config.Trigger == "duration", nil
+		case err := <-returned:
+			returned <- err
+			return x.config.Mode == "deadline" && errors.Is(err, context.DeadlineExceeded), nil
+		}
+	}
+}
+
+func ready(attempt *evidence.Attempt) bool {
+	for _, event := range attempt.Events {
+		if event.Kind == evidence.Started && event.Operation != "request" {
+			return true
+		}
+	}
+	return false
+}
+
+func (x experiment) interrupt(cancel context.CancelFunc) {
+	if x.config.Mode == "disconnect" {
+		x.adapter.disconnect()
+	}
+	cancel()
+}
+
+func (x experiment) observe(ctx context.Context, a *evidence.Attempt, tick *time.Ticker, returned chan error, trigger bool) error {
+	cutoff := time.Now().Add(x.settings.observe)
+	x.receiver.setCutoff(a.ID, cutoff)
+	window := time.NewTimer(time.Until(cutoff))
+	defer window.Stop()
+	sampling, stop := context.WithDeadline(ctx, cutoff)
+	defer stop()
+	done := false
+	for {
+		select {
+		case <-tick.C:
+			x.poll(sampling, a)
+		case err := <-returned:
+			done, returned = true, nil
+			if !trigger && err != nil && !errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
+			appendEvent(a, "request", evidence.ClientDone, auditClient, x.clock.at())
+		case <-window.C:
+			x.receiver.collect(a, true, x.pg != nil)
+			x.closeScope(a)
+			return finishObservation(a, done, trigger)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (x experiment) closeScope(a *evidence.Attempt) {
+	appendEvent(a, "request", evidence.ObservationEnded, auditClient, x.clock.at())
+	if x.pg != nil && x.pg.activeAtLastProbe && !x.pg.stopped {
+		appendEvent(a, postgresOperation, evidence.ObservationEnded, postgresOperation, x.pg.lastActive)
+	}
+}
+
+func finishObservation(a *evidence.Attempt, done, trigger bool) error {
+	if trigger && !done {
+		return fmt.Errorf("audit client failed to return within observation window")
+	}
+	if len(a.Operations) == 1 {
+		a.Operations[0].Scope = evidence.Required
+	}
+	return nil
+}
+
+func appendEvent(a *evidence.Attempt, operation string, kind evidence.Kind, source string, timestamp evidence.Time) {
+	a.Events = append(a.Events, evidence.Event{ID: fmt.Sprintf("audit-%d", len(a.Events)), Operation: operation, Kind: kind, Source: source, At: timestamp})
+}

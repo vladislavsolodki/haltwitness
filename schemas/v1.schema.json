@@ -1,0 +1,931 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HaltWitness v1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/audit"
+    },
+    {
+      "$ref": "#/$defs/authorization"
+    },
+    {
+      "$ref": "#/$defs/evidence"
+    },
+    {
+      "$ref": "#/$defs/report"
+    },
+    {
+      "$ref": "#/$defs/lifecycle"
+    },
+    {
+      "$ref": "#/$defs/policy"
+    }
+  ],
+  "$defs": {
+    "time": {
+      "type": "object",
+      "properties": {
+        "clock": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "earliestNs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "latestNs": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "clock",
+        "earliestNs",
+        "latestNs"
+      ],
+      "additionalProperties": false
+    },
+    "operation": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "service": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "parent": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "scope": {
+          "enum": [
+            "",
+            "required",
+            "cleanup",
+            "detached",
+            "excluded"
+          ]
+        },
+        "propagation": {
+          "enum": [
+            "",
+            "required",
+            "unsupported"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "service"
+      ],
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "operation": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "kind": {
+          "enum": [
+            "started",
+            "cancel_initiated",
+            "cancel_received",
+            "cancel_propagated",
+            "active",
+            "stopped",
+            "span_started",
+            "span_ended",
+            "retry_started",
+            "resource_acquired",
+            "resource_released",
+            "client_completed",
+            "application_completed",
+            "cleanup_started",
+            "cleanup_completed",
+            "deadline_forwarded",
+            "observation_ended",
+            "observation_gap"
+          ]
+        },
+        "at": {
+          "$ref": "#/$defs/time"
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "resource": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "expectedBudgetNs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "forwardedBudgetNs": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "operation",
+        "kind",
+        "at",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "window": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "operation": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "kind": {
+          "enum": [
+            "started",
+            "cancel_initiated",
+            "cancel_received",
+            "cancel_propagated",
+            "active",
+            "stopped",
+            "span_started",
+            "span_ended",
+            "retry_started",
+            "resource_acquired",
+            "resource_released",
+            "client_completed",
+            "application_completed",
+            "cleanup_started",
+            "cleanup_completed",
+            "deadline_forwarded",
+            "observation_ended",
+            "observation_gap"
+          ]
+        },
+        "opening": {
+          "$ref": "#/$defs/time"
+        },
+        "closing": {
+          "$ref": "#/$defs/time"
+        },
+        "continuous": {
+          "type": "boolean"
+        },
+        "unfiltered": {
+          "type": "boolean"
+        },
+        "closed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "operation",
+        "kind",
+        "opening",
+        "closing",
+        "continuous",
+        "unfiltered",
+        "closed"
+      ],
+      "additionalProperties": false
+    },
+    "attempt": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/operation"
+          },
+          "minItems": 1,
+          "maxItems": 4096
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/event"
+          },
+          "maxItems": 32768
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/window"
+          },
+          "maxItems": 32768
+        },
+        "cancellationMode": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "operations",
+        "events"
+      ],
+      "additionalProperties": false
+    },
+    "evidence": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "definition": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "attempts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/attempt"
+          },
+          "minItems": 1,
+          "maxItems": 1024
+        }
+      },
+      "required": [
+        "version",
+        "definition",
+        "attempts"
+      ],
+      "additionalProperties": false
+    },
+    "audit": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "target": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "operation": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "url",
+            "operation"
+          ],
+          "additionalProperties": false
+        },
+        "experiment": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "enum": [
+                "cancel",
+                "deadline",
+                "disconnect"
+              ]
+            },
+            "trigger": {
+              "enum": [
+                "duration",
+                "started"
+              ]
+            },
+            "after": {
+              "type": "string"
+            },
+            "observe": {
+              "type": "string"
+            },
+            "repetitions": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 32
+            },
+            "concurrency": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8
+            }
+          },
+          "required": [
+            "mode",
+            "trigger",
+            "after",
+            "observe",
+            "repetitions"
+          ],
+          "additionalProperties": false
+        },
+        "expectations": {
+          "type": "object",
+          "properties": {
+            "terminationWithin": {
+              "type": "string"
+            },
+            "propagationWithin": {
+              "type": "string"
+            },
+            "releaseWithin": {
+              "type": "string"
+            },
+            "cleanupWithin": {
+              "type": "string"
+            },
+            "prohibitRetries": {
+              "type": "boolean"
+            },
+            "within": {
+              "type": "string"
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "otlpEvents": {
+          "$ref": "#/$defs/otlpEvents"
+        }
+      },
+      "required": [
+        "version",
+        "target",
+        "experiment"
+      ],
+      "additionalProperties": false
+    },
+    "authorization": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "url": {
+          "type": "string"
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "allowedIPs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "allowInsecureLoopback": {
+          "type": "boolean"
+        },
+        "maxRepetitions": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "maxObservation": {
+          "type": "string"
+        },
+        "maxRequestBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "bearerEnv": {
+          "type": "string"
+        },
+        "descriptorFile": {
+          "type": "string"
+        },
+        "descriptorSHA256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "receiver": {
+          "type": "string"
+        },
+        "trustedSources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+          }
+        },
+        "postgres": {
+          "type": "object",
+          "properties": {
+            "address": {
+              "type": "string"
+            },
+            "allowedIPs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 16
+            },
+            "dsnEnv": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "address",
+            "allowedIPs",
+            "dsnEnv"
+          ],
+          "additionalProperties": false
+        },
+        "maxConcurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        }
+      },
+      "required": [
+        "version",
+        "url",
+        "operations",
+        "allowedIPs",
+        "maxRepetitions",
+        "maxObservation",
+        "maxRequestBytes"
+      ],
+      "additionalProperties": false
+    },
+    "finding": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "attempt": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "operation": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "service": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "requirement": {
+          "type": "string"
+        },
+        "classification": {
+          "enum": [
+            "VERIFIED",
+            "CONFIRMED_VIOLATION",
+            "SUSPECTED_VIOLATION",
+            "INCONCLUSIVE"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "required",
+            "cleanup",
+            "detached",
+            "excluded"
+          ]
+        },
+        "expected": {
+          "type": "string"
+        },
+        "observed": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "uncertainty": {
+          "type": "object",
+          "properties": {
+            "lowerNs": {
+              "type": "integer"
+            },
+            "upperNs": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "lowerNs",
+            "upperNs"
+          ],
+          "additionalProperties": false
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "guidance": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rightCensored": {
+          "type": "boolean"
+        },
+        "fromOperation": {
+          "type": "string"
+        },
+        "fromService": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "attempt",
+        "operation",
+        "service",
+        "requirement",
+        "scope",
+        "expected",
+        "observed"
+      ],
+      "additionalProperties": false
+    },
+    "report": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "definition": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "policy": {
+          "type": "object",
+          "properties": {
+            "terminationWithin": {
+              "type": "string"
+            },
+            "propagationWithin": {
+              "type": "string"
+            },
+            "releaseWithin": {
+              "type": "string"
+            },
+            "cleanupWithin": {
+              "type": "string"
+            },
+            "prohibitRetries": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "terminationWithin",
+            "propagationWithin",
+            "releaseWithin",
+            "cleanupWithin",
+            "prohibitRetries"
+          ],
+          "additionalProperties": false
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/finding"
+          }
+        },
+        "timeline": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/attempt"
+          }
+        }
+      },
+      "required": [
+        "version",
+        "definition",
+        "attempts",
+        "policy",
+        "findings"
+      ],
+      "additionalProperties": false
+    },
+    "lifecycleTime": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      ]
+    },
+    "lifecycleFact": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "at": {
+          "$ref": "#/$defs/lifecycleTime"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "expectedBudgetNs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "forwardedBudgetNs": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "lifecycleOperation": {
+      "type": "object",
+      "properties": {
+        "parent": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "",
+            "required",
+            "cleanup",
+            "detached",
+            "excluded"
+          ]
+        },
+        "propagation": {
+          "enum": [
+            "",
+            "required",
+            "unsupported"
+          ]
+        },
+        "observed": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "started",
+              "cancel_initiated",
+              "cancel_received",
+              "cancel_propagated",
+              "active",
+              "stopped",
+              "span_started",
+              "span_ended",
+              "retry_started",
+              "resource_acquired",
+              "resource_released",
+              "client_completed",
+              "application_completed",
+              "cleanup_started",
+              "cleanup_completed",
+              "deadline_forwarded",
+              "observation_ended"
+            ]
+          },
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/lifecycleTime"
+              },
+              {
+                "$ref": "#/$defs/lifecycleFact"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/lifecycleFact"
+                },
+                "minItems": 1
+              }
+            ]
+          }
+        },
+        "complete": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "started",
+              "cancel_initiated",
+              "cancel_received",
+              "cancel_propagated",
+              "active",
+              "stopped",
+              "span_started",
+              "span_ended",
+              "retry_started",
+              "resource_acquired",
+              "resource_released",
+              "client_completed",
+              "application_completed",
+              "cleanup_started",
+              "cleanup_completed",
+              "deadline_forwarded",
+              "observation_ended"
+            ]
+          },
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "resources": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/lifecycleResource"
+          }
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "lifecycle": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "format": {
+          "const": "lifecycle"
+        },
+        "definition": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "clock": {
+          "type": "string"
+        },
+        "attempts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "operations": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/lifecycleOperation"
+                },
+                "minProperties": 1
+              }
+            },
+            "required": [
+              "id",
+              "operations"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 1024
+        }
+      },
+      "required": [
+        "version",
+        "format",
+        "definition",
+        "source",
+        "clock",
+        "attempts"
+      ],
+      "additionalProperties": false
+    },
+    "otlpEvents": {
+      "type": "object",
+      "maxProperties": 32,
+      "additionalProperties": {
+        "type": "object",
+        "minProperties": 1,
+        "maxProperties": 32,
+        "additionalProperties": {
+          "enum": [
+            "started",
+            "cancel_initiated",
+            "cancel_received",
+            "cancel_propagated",
+            "active",
+            "stopped",
+            "retry_started",
+            "resource_acquired",
+            "resource_released",
+            "application_completed",
+            "cleanup_started",
+            "cleanup_completed",
+            "deadline_forwarded"
+          ]
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "properties": {
+        "terminationWithin": {
+          "type": "string"
+        },
+        "propagationWithin": {
+          "type": "string"
+        },
+        "releaseWithin": {
+          "type": "string"
+        },
+        "cleanupWithin": {
+          "type": "string"
+        },
+        "prohibitRetries": {
+          "type": "boolean"
+        },
+        "within": {
+          "type": "string"
+        },
+        "trustedSources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "otlpEvents": {
+          "$ref": "#/$defs/otlpEvents"
+        }
+      },
+      "additionalProperties": false
+    },
+    "lifecycleResource": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "acquired": {
+          "$ref": "#/$defs/lifecycleTime"
+        },
+        "active": {
+          "$ref": "#/$defs/lifecycleTime"
+        },
+        "released": {
+          "$ref": "#/$defs/lifecycleTime"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

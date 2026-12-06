@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "definition": "cancellation-example",
+  "attempts": [{
+    "id": "request-1",
+    "operations": [{"id": "inventory", "service": "inventory"}],
+    "events": [
+      {"id":"start","operation":"inventory","kind":"started","at":{"clock":"example","earliestNs":0,"latestNs":0},"source":"fixture"},
+      {"id":"cancel","operation":"inventory","kind":"cancel_initiated","at":{"clock":"example","earliestNs":100000000,"latestNs":100000000},"source":"fixture"},
+      {"id":"stop","operation":"inventory","kind":"stopped","at":{"clock":"example","earliestNs":135000000,"latestNs":140000000},"source":"fixture"}
+    ]
+  }]
+}

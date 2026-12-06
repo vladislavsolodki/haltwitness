@@ -1,0 +1,8 @@
+within: 150ms
+prohibitRetries: false
+otlpEvents:
+  reference-http:
+    worker.started: started
+    worker.cancel_received: cancel_received
+    worker.active: active
+    worker.stopped: stopped

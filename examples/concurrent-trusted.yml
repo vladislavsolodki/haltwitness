@@ -1,0 +1,10 @@
+version: 1
+url: http://127.0.0.1:18080/work
+operations: [GET]
+allowedIPs: [127.0.0.1/32]
+allowInsecureLoopback: true
+maxRepetitions: 2
+maxConcurrency: 2
+maxObservation: 1s
+maxRequestBytes: 0
+receiver: 127.0.0.1:14318

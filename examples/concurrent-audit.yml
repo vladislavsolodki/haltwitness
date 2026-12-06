@@ -1,0 +1,11 @@
+version: 1
+target:
+  url: http://127.0.0.1:18080/work
+  operation: GET
+experiment:
+  mode: cancel
+  trigger: started
+  after: 2s
+  observe: 1s
+  repetitions: 2
+  concurrency: 2
