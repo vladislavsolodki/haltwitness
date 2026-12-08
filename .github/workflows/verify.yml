@@ -22,8 +22,16 @@ jobs:
         env:
           CONTAINER_ENGINE: docker
           DOCKER_CONFIG: ${{ runner.temp }}/haltwitness-docker
+          HALTWITNESS_FIXTURE_EVIDENCE: ${{ runner.temp }}/haltwitness/postgres-runtime.json
           PYTHONDONTWRITEBYTECODE: '1'
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Retain sanitized PostgreSQL runtime evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: haltwitness-postgres-runtime
+          path: ${{ runner.temp }}/haltwitness/postgres-runtime.json
+          if-no-files-found: error
+          retention-days: 30
   platforms:
     name: Native archive verification
     strategy:
@@ -51,3 +59,32 @@ jobs:
           python-version: '3.12'
       - run: go test ./...
       - run: python scripts/release.py "${{ runner.temp }}/haltwitness-release" "${{ matrix.platform }}"
+      - name: Retain tested archive and SHA-256 manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: haltwitness-native-${{ matrix.platform }}
+          path: |
+            ${{ runner.temp }}/haltwitness-release/haltwitness-1.0.0-${{ matrix.platform }}.tar.gz
+            ${{ runner.temp }}/haltwitness-release/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+  reproduce:
+    name: Reproduce native release archives
+    needs: platforms
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: haltwitness-native-*
+          path: ${{ runner.temp }}/haltwitness-downloads
+      - run: python scripts/release.py --reproduce "${{ runner.temp }}/haltwitness-downloads"

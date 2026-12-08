@@ -16,6 +16,7 @@ from http.server import ThreadingHTTPServer
 
 
 VERSION = "1.0.0"
+PLATFORMS = (("linux", "amd64"), ("linux", "arm64"), ("windows", "amd64"), ("darwin", "arm64"))
 DOCUMENTS = (
     "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "CONTRIBUTING.md", "CHANGELOG.md", "SECURITY.md",
     "docs/benchmark.md", "docs/evidence.md", "docs/release.md", "docs/usage.md", "docs/verification.md",
@@ -39,6 +40,12 @@ def source_fingerprint(root):
     manifest = {path.relative_to(root).as_posix(): digest(path) for path in root.rglob("*") if path.is_file()}
     encoded = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def export_source(revision):
+    """Export the committed source with consistent line endings across checkout hosts."""
+    # Git archive applies working-tree conversion, including the runner's core.autocrlf setting.
+    return command("git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", revision)
 
 
 def notices(root, module):
@@ -77,8 +84,8 @@ def build(binary, revision, system, arch):
 
 
 def package(destination, revision, fingerprint, system, arch):
-    # Normalize archive metadata so independent builds can be matched to the native job by digest.
     """Create a deterministic archive containing the executable, notices, and examples."""
+    # Normalize archive metadata so independent builds can be matched to the native job by digest.
     label = f"haltwitness-{VERSION}-{system}-{arch}"
     with tempfile.TemporaryDirectory() as work:
         binary = Path(work) / ("haltwitness.exe" if system == "windows" else "haltwitness")
@@ -158,7 +165,7 @@ def main(destination, platform):
     if f"{system}-{arch}" != platform:
         raise RuntimeError(f"Native runner is {system}-{arch}, expected {platform}")
     destination.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as work, tarfile.open(fileobj=io.BytesIO(command("git", "archive", revision))) as tar:
+    with tempfile.TemporaryDirectory() as work, tarfile.open(fileobj=io.BytesIO(export_source(revision))) as tar:
         tar.extractall(work, filter="data")
         with contextlib.chdir(work):
             archive = package(destination, revision, source_fingerprint(Path(".")), system, arch)
@@ -169,5 +176,40 @@ def main(destination, platform):
     print(f"Native archive verified for {revision} on {system}-{arch}\n{line}")
 
 
+def compare_download(directory, rebuilt):
+    """Verify the downloaded inner archive against its manifest and independent rebuild."""
+    archive = directory / rebuilt.name
+    actual = digest(archive)
+    if (directory / "SHA256SUMS").read_bytes() != f"{actual}  {archive.name}\n".encode():
+        raise RuntimeError(f"Downloaded archive checksum mismatch: {archive.name}")
+    expected = digest(rebuilt)
+    if actual != expected:
+        raise RuntimeError(f"Archive reproduction mismatch for {archive.name}: tested {actual}, rebuilt {expected}")
+    print(f"Reproduced tested archive {archive.name}: {actual}", flush=True)
+
+
+def reproduce(downloads):
+    """Independently rebuild every platform archive and compare it with the native job artifact."""
+    revision = command("git", "rev-parse", "HEAD", text=True).strip()
+    with tempfile.TemporaryDirectory() as work, tarfile.open(fileobj=io.BytesIO(export_source(revision))) as tar:
+        source = Path(work) / "source"
+        output = Path(work) / "reproduction"
+        output.mkdir()
+        tar.extractall(source, filter="data")
+        fingerprint = source_fingerprint(source)
+        with contextlib.chdir(source):
+            for system, arch in PLATFORMS:
+                rebuilt = package(output, revision, fingerprint, system, arch)
+                compare_download(downloads / f"haltwitness-native-{system}-{arch}", rebuilt)
+
+
+def cli(args):
+    """Dispatch native package verification or independent archive reproduction."""
+    if args[0] == "--reproduce":
+        reproduce(Path(args[1]).resolve())
+    else:
+        main(Path(args[0]).resolve(), args[1])
+
+
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), sys.argv[2])
+    cli(sys.argv[1:])

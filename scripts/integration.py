@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 from urllib.parse import quote
 
 IMAGE = "docker.io/library/postgres@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f"
@@ -90,9 +91,12 @@ def fixture_evidence(engine, name):
     container_env = set(inspect(engine, "container", name, ENV_NAMES).splitlines())
     if container_env - image_env - RUNTIME_ENV != FIXTURE_ENV:
         raise RuntimeError("Unexpected environment names in the PostgreSQL fixture")
-    print(json.dumps({"approved_image": IMAGE, **details, "process": fixture_process(engine, name),
-                      "injected_environment_names": sorted(FIXTURE_ENV), "observer_credential": "test process only"},
-                     sort_keys=True), flush=True)
+    evidence = json.dumps({"approved_image": IMAGE, **details, "process": fixture_process(engine, name),
+                           "injected_environment_names": sorted(FIXTURE_ENV), "observer_credential": "test process only"},
+                          sort_keys=True)
+    if path := os.environ.get("HALTWITNESS_FIXTURE_EVIDENCE"):
+        Path(path).write_text(evidence + "\n", encoding="utf-8")
+    print(evidence, flush=True)
 
 
 def environment(engine, name, password, observer):

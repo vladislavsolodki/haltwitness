@@ -32,14 +32,14 @@ export PATH="$PWD/bin:$PATH"
 haltwitness version
 ```
 
-| Platform | Archive | Verification |
+| Platform | Archive | Prior native archive checks |
 | --- | --- | --- |
-| Linux amd64 | `haltwitness-1.0.0-linux-amd64.tar.gz` | Native execution |
-| Linux arm64 | `haltwitness-1.0.0-linux-arm64.tar.gz` | Cross-build |
-| macOS arm64 | `haltwitness-1.0.0-darwin-arm64.tar.gz` | Cross-build |
-| Windows amd64 | `haltwitness-1.0.0-windows-amd64.tar.gz` | Cross-build |
+| Linux amd64 | `haltwitness-1.0.0-linux-amd64.tar.gz` | Passed |
+| Linux arm64 | `haltwitness-1.0.0-linux-arm64.tar.gz` | Passed |
+| macOS arm64 | `haltwitness-1.0.0-darwin-arm64.tar.gz` | Passed |
+| Windows amd64 | `haltwitness-1.0.0-windows-amd64.tar.gz` | Passed |
 
-Native execution on the cross-built platforms remains unverified. On Windows the executable is `haltwitness.exe`. To build from a source checkout with Go 1.27.4, run `go build -o bin/haltwitness ./cmd/haltwitness`, put `bin` on your PATH, and run `haltwitness version` from the repository root.
+The native checks passed on all four platforms in a prior run. Publication requires fresh native and archive reproduction checks on the final release revision. On Windows the executable is `haltwitness.exe`. To build from a source checkout with Go 1.27.4, run `go build -o bin/haltwitness ./cmd/haltwitness`, put `bin` on your PATH, and run `haltwitness version` from the repository root.
 
 ## Quick start
 
